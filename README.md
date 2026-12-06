@@ -1,5 +1,7 @@
 # Hệ thống Thi Trắc Nghiệm Trực Tuyến cho Sinh viên DAU (Client – Server TCP Thuần)
 
+**Repository:** DAU-Online-Exam
+
 Ứng dụng **Client – Server độc lập (standalone)** phục vụ đồ án Lập trình mạng, sử dụng **Python 3.10+**, **TCP Socket thuần (`socket`)**, **Tkinter**, và **SQLite (WAL)**.  
 **Cam kết:** Không sử dụng HTTP/HTTPS, REST API, GraphQL, gRPC, WebSocket hay bất kỳ thư viện/framework web nào.
 
