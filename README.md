@@ -46,6 +46,7 @@ Lệnh này tạo `data/exam.db` cùng bộ file mẫu tại `data/samples/` (15
 |---|---|---|
 | `admin` | Quản trị (`ADMIN`) | Quản trị tài khoản, phân quyền, audit log |
 | `daotao01` | Đào tạo (`DAO_TAO`) | Học phần, kế hoạch, phòng/ca thi, danh sách SV |
+| `khoa01` | Khoa (`KHOA`) | Tạo đề, duyệt luồng Khoa, chuyển đề sang Khảo thí |
 | `khaothi01` | Khảo thí (`KHAO_THI`) | Tiếp nhận bàn giao đề, sinh mã đề, công bố điểm, lưu trữ |
 | `gv01` | Giảng viên (`GIANG_VIEN`) | Cờ **Trưởng Bộ môn** (nhập câu hỏi, tạo đề & phê duyệt đề) |
 | `gv02` | Giảng viên (`GIANG_VIEN`) | Nhập câu hỏi, tạo đề, gửi phản biện |

@@ -352,6 +352,49 @@ class ExamExecutionService:
             "saved_answers": saved_answers,
         }
 
+    def join_waiting_room(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
+        """Cho sinh viên vào phòng chờ; không tạo submission cho tới khi ca OPEN."""
+        session_id = int(data.get("exam_session_id", 0))
+        reg = self.db.query_one(
+            """SELECT reg.student_id, es.status, es.started_at, es.end_at, es.session_name
+            FROM exam_registrations reg JOIN exam_sessions es ON es.id=reg.exam_session_id
+            WHERE reg.exam_session_id=? AND reg.student_id=?""",
+            (session_id, actor.user_id),
+        )
+        if not reg:
+            raise ProtocolError(ERR.NOT_IN_ROOM, "Bạn không thuộc danh sách phòng/ca thi này")
+        remaining = _remaining_seconds(reg["end_at"])
+        return {
+            "exam_session_id": session_id,
+            "status": reg["status"],
+            "can_start": reg["status"] == "OPEN" and remaining > 0,
+            "remaining_sec": remaining,
+            "session_name": reg["session_name"],
+        }
+
+    def get_exam_state(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
+        session_id = int(data.get("exam_session_id", 0))
+        waiting = self.join_waiting_room(actor, data)
+        if waiting["status"] != "OPEN":
+            return waiting
+        return self.join_exam(actor, data, "")
+
+    def heartbeat(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
+        session_id = int(data.get("exam_session_id", 0))
+        if not session_id:
+            return {"server_time": now_iso(), "remaining_sec": None}
+        sess = self.db.query_one(
+            "SELECT status, end_at FROM exam_sessions WHERE id=?",
+            (session_id,),
+        )
+        if not sess:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        return {
+            "server_time": now_iso(),
+            "status": sess["status"],
+            "remaining_sec": _remaining_seconds(sess["end_at"]),
+        }
+
     def get_exam_paper(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
         """Lấy đề thi theo mã đề của thí sinh. TUYỆT ĐỐI loại bỏ is_correct và correct_option_id."""
         session_id = int(data.get("exam_session_id", 0))

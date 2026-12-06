@@ -13,6 +13,7 @@ from common.constants import (
     ROLE_DAO_TAO,
     ROLE_GIAM_THI,
     ROLE_GIANG_VIEN,
+    ROLE_KHOA,
     ROLE_KHAO_THI,
     ROLE_SINH_VIEN,
 )
@@ -277,6 +278,9 @@ class ClientMainApp:
         elif role == ROLE_DAO_TAO:
             nb.add(TrainingOrganizationFrame(nb, self.client), text="Học phần, Kế hoạch & Phòng thi")
             nb.add(ReportAuditFrame(nb, self.client), text="Báo cáo & Lưu trữ")
+        elif role == ROLE_KHOA:
+            nb.add(ExamBuilderFrame(nb, self.client), text="Khoa - Tạo đề & Chuyển Khảo thí")
+            nb.add(ReportAuditFrame(nb, self.client), text="Báo cáo & Audit")
         elif role == ROLE_KHAO_THI:
             nb.add(ExamOfficeFrame(nb, self.client), text="Bàn giao đề, Mã đề & Công bố")
             nb.add(StaffResultFrame(nb, self.client), text="Thống kê điểm & Phúc khảo")

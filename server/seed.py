@@ -185,11 +185,11 @@ def seed_database(db: DatabaseManager) -> None:
         kt01_id = conn.execute("SELECT id FROM users WHERE username = 'khaothi01'").fetchone()["id"]
         gt01_id = conn.execute("SELECT id FROM users WHERE username = 'gt01'").fetchone()["id"]
 
-        # 5. 100 câu hỏi mẫu cho LTM (50 dễ / 30 TB / 20 khó)
+        # 5. 1000 câu hỏi mẫu cho LTM (500 dễ / 300 TB / 200 khó)
         existing_ltm = conn.execute("SELECT COUNT(*) AS cnt FROM question_bank WHERE subject_id = ?", (subj_ltm,)).fetchone()["cnt"]
         if existing_ltm == 0:
             ltm_topics = ["TCP Socket", "Framing gói tin", "Đa luồng", "SQLite WAL", "An toàn mạng"]
-            specs = [("de", 50)] + [("tb", 30)] + [("kho", 20)]
+            specs = [("de", 500)] + [("tb", 300)] + [("kho", 200)]
             q_num = 1
             for diff, count in specs:
                 for _ in range(count):

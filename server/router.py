@@ -15,6 +15,7 @@ from server.services.exam_execution_service import ExamExecutionService
 from server.services.grading_archive_service import GradingArchiveService
 from server.services.scheduling_security_service import SchedulingSecurityService
 from server.services.subject_exam_service import SubjectExamService
+from server.services.exam_workflow_service import ExamWorkflowService
 from server.services.user_service import UserService
 from server.session_middleware import SessionInfo, SessionManager
 
@@ -63,6 +64,7 @@ class Router:
         self.scheduling_service = SchedulingSecurityService(db, self.user_service)
         self.grading_service = GradingArchiveService(db, self.user_service)
         self.exam_exec_service = ExamExecutionService(db, self.user_service)
+        self.exam_workflow_service = ExamWorkflowService(db, self.user_service)
 
     def dispatch(self, req: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
         """Kiểm tra quyền qua session_middleware và gọi handler tương ứng."""
@@ -193,6 +195,69 @@ class Router:
             return self.subject_exam_service.reject_exam(sess, data, ctx.ip_addr)
         if action == ACTIONS.EXAM_VERSIONS:
             return self.subject_exam_service.list_exam_versions(data)
+
+        # ---------- Luồng yêu cầu kỳ thi theo state machine mới ----------
+        if action == ACTIONS.CREATE_EXAM_REQUEST:
+            assert sess is not None
+            return self.exam_workflow_service.create_request(sess, data, ctx.ip_addr)
+        if action == ACTIONS.LIST_PENDING_EXAMS:
+            assert sess is not None
+            return self.exam_workflow_service.list_pending(sess, data)
+        if action == ACTIONS.APPROVE_EXAM:
+            assert sess is not None
+            return self.exam_workflow_service.approve(sess, data, ctx.ip_addr)
+        if action == ACTIONS.REJECT_EXAM:
+            assert sess is not None
+            return self.exam_workflow_service.reject(sess, data, ctx.ip_addr)
+        if action == ACTIONS.GENERATE_PAPERS:
+            assert sess is not None
+            return self.exam_workflow_service.generate_papers(sess, data, ctx.ip_addr)
+        if action == ACTIONS.LIST_PAPERS:
+            assert sess is not None
+            return self.exam_workflow_service.list_papers(sess, data)
+        if action == ACTIONS.PREVIEW_PAPER:
+            assert sess is not None
+            return self.exam_workflow_service.preview_paper(sess, data)
+        if action == ACTIONS.SEND_TO_KHAOTHI:
+            assert sess is not None
+            return self.exam_workflow_service.send_to_khaothi(sess, data, ctx.ip_addr)
+
+        # ---------- Lệnh tương thích cho lịch, phòng chờ và thi trực tuyến ----------
+        if action == ACTIONS.SCHEDULE_EXAM:
+            assert sess is not None
+            return self.scheduling_service.create_plan(sess, data, ctx.ip_addr)
+        if action == ACTIONS.ASSIGN_STUDENTS:
+            assert sess is not None
+            return self.scheduling_service.import_candidates(sess, data, ctx.ip_addr)
+        if action == ACTIONS.OPEN_EXAM:
+            assert sess is not None
+            return self.exam_exec_service.open_session(sess, data, ctx.ip_addr)
+        if action == ACTIONS.CLOSE_EXAM:
+            assert sess is not None
+            return self.exam_exec_service.close_session(
+                sess,
+                data,
+                ctx.ip_addr,
+                notify_cb=lambda uid, sid, res: ctx.notify_user_fn(
+                    uid,
+                    ACTIONS.FORCE_SUBMIT,
+                    {"exam_session_id": sid, "status": "AUTO_SUBMITTED", "published": bool(res.get("published"))},
+                ),
+            )
+        if action == ACTIONS.MONITOR_ROOM:
+            return self.exam_exec_service.get_session_status(data, ctx.online_user_ids_fn())
+        if action == ACTIONS.JOIN_WAITING_ROOM:
+            assert sess is not None
+            return self.exam_exec_service.join_waiting_room(sess, data)
+        if action == ACTIONS.START_EXAM:
+            assert sess is not None
+            return self.exam_exec_service.join_exam(sess, data, ctx.ip_addr)
+        if action == ACTIONS.GET_EXAM_STATE:
+            assert sess is not None
+            return self.exam_exec_service.get_exam_state(sess, data)
+        if action == ACTIONS.HEARTBEAT:
+            assert sess is not None
+            return self.exam_exec_service.heartbeat(sess, data)
 
         # ---------- Kế hoạch, phòng, mã đề, bàn giao ----------
         if action == ACTIONS.PLAN_CREATE:
@@ -331,12 +396,16 @@ class Router:
 
     @staticmethod
     def _authorize_file_purpose(sess: SessionInfo, purpose: str) -> None:
+        if purpose in ("QUESTION_IMPORT", "UPLOAD_BANK", "UPLOAD_BANK_BEGIN") and sess.role != ROLE_GIANG_VIEN:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Giảng viên được phép nhập ngân hàng câu hỏi")
         if purpose == "QUESTION_IMPORT" and sess.role != ROLE_GIANG_VIEN:
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ Giảng viên được phép nhập ngân hàng câu hỏi")
         if purpose == "STUDENT_IMPORT" and sess.role not in (ROLE_ADMIN, ROLE_DAO_TAO):
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ Admin hoặc Đào tạo được nhập danh sách sinh viên")
 
     def _process_uploaded_file(self, up: UploadSession, sess: SessionInfo) -> dict[str, Any]:
+        if up.purpose in ("UPLOAD_BANK", "UPLOAD_BANK_BEGIN"):
+            return self.exam_workflow_service.import_bank(sess, up.final_path, "")
         if up.purpose == "QUESTION_IMPORT":
             subject_id = int(up.params.get("subject_id", 0))
             dup_mode = str(up.params.get("duplicate_mode", "skip"))

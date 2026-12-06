@@ -265,3 +265,39 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
+
+-- Bổ sung luồng kỳ thi theo state machine của đồ án
+CREATE TABLE IF NOT EXISTS exam_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    subject_id INTEGER NOT NULL REFERENCES subjects(id),
+    bank_file TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'NHAP'
+        CHECK (status IN ('NHAP','CHO_PDT_DUYET','DA_DUYET','DA_TAO_DE','DA_XEP_LICH','DANG_THI','KET_THUC','BI_TU_CHOI')),
+    reject_reason TEXT DEFAULT '',
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    pdt_by INTEGER REFERENCES users(id),
+    khoa_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exam_papers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL REFERENCES exam_requests(id) ON DELETE CASCADE,
+    paper_no INTEGER NOT NULL,
+    seed INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'DA_TAO',
+    created_at TEXT NOT NULL,
+    UNIQUE(request_id, paper_no)
+);
+
+CREATE TABLE IF NOT EXISTS exam_paper_questions (
+    paper_id INTEGER NOT NULL REFERENCES exam_papers(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES question_bank(id),
+    position INTEGER NOT NULL,
+    option_order TEXT NOT NULL,
+    points REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (paper_id, question_id)
+);
