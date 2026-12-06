@@ -1,0 +1,14 @@
+{
+  "host": "0.0.0.0",
+  "port": 5000,
+  "so_cau": 30,
+  "so_de": 5,
+  "duration_minutes": 45,
+  "ratios": {
+    "de": 50,
+    "tb": 30,
+    "kho": 20
+  },
+  "max_overlap": 0.40,
+  "late_entry_minutes": 10
+}
