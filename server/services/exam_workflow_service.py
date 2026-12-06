@@ -19,18 +19,26 @@ class ExamWorkflowService:
         self.db = db
         self.user_service = user_service
 
-    def import_bank(self, actor: SessionInfo, file_path: Path, ip_addr: str) -> dict[str, Any]:
+    def import_bank(
+        self,
+        actor: SessionInfo,
+        file_path: Path,
+        ip_addr: str,
+        subject_id: int = 0,
+    ) -> dict[str, Any]:
         if actor.role != "GIANG_VIEN":
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ giảng viên được nhập ngân hàng")
-        subject_id = 0
         result = parse_bank_file(file_path)
         if not result["valid"]:
             return {"verified": False, "errors": result["errors"], "stats": result["stats"], "imported": 0}
 
-        subjects = self.db.query_all("SELECT id FROM subjects ORDER BY id LIMIT 1")
-        if not subjects:
-            raise ProtocolError(ERR.INVALID_PARAM, "Chưa có học phần")
-        subject_id = subjects[0]["id"]
+        if subject_id <= 0:
+            subjects = self.db.query_all("SELECT id FROM subjects ORDER BY id LIMIT 1")
+            if not subjects:
+                raise ProtocolError(ERR.INVALID_PARAM, "Chưa có học phần")
+            subject_id = subjects[0]["id"]
+        if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
+            raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
         now = now_iso()
         imported = 0
         with self.db.transaction() as conn:

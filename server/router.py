@@ -405,7 +405,13 @@ class Router:
 
     def _process_uploaded_file(self, up: UploadSession, sess: SessionInfo) -> dict[str, Any]:
         if up.purpose in ("UPLOAD_BANK", "UPLOAD_BANK_BEGIN"):
-            return self.exam_workflow_service.import_bank(sess, up.final_path, "")
+            subject_id = int(up.params.get("subject_id", 0))
+            return self.exam_workflow_service.import_bank(
+                sess,
+                up.final_path,
+                sess.ip_addr,
+                subject_id,
+            )
         if up.purpose == "QUESTION_IMPORT":
             subject_id = int(up.params.get("subject_id", 0))
             dup_mode = str(up.params.get("duplicate_mode", "skip"))
