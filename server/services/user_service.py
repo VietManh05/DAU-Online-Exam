@@ -19,6 +19,7 @@ from common.constants import (
     LOGIN_LOCKOUT_SEC,
     LOGIN_WINDOW_SEC,
     MAX_LOGIN_ATTEMPTS,
+    MAX_LOGIN_ATTEMPTS_PER_IP,
     PBKDF2_ITERATIONS,
     ROLE_ADMIN,
     ROLE_GIANG_VIEN,
@@ -60,6 +61,8 @@ class UserService:
         self._attempt_lock = threading.Lock()
         self._failed_attempts: dict[tuple[str, str], deque[float]] = {}
         self._locked_until: dict[tuple[str, str], float] = {}
+        self._failed_attempts_by_ip: dict[str, deque[float]] = {}
+        self._locked_ips_until: dict[str, float] = {}
 
         # Gắn hook audit vào SessionManager
         self.sessions.set_audit_hook(self.write_audit)
@@ -87,6 +90,13 @@ class UserService:
         key = (username.lower(), ip_addr)
         now = time.time()
         with self._attempt_lock:
+            ip_until = self._locked_ips_until.get(ip_addr)
+            if ip_until and now < ip_until:
+                remain = int(ip_until - now) + 1
+                raise ProtocolError(ERR.ACCOUNT_LOCKED, f"Nguồn IP tạm khóa do dò mật khẩu. Thử lại sau {remain} giây")
+            if ip_until and now >= ip_until:
+                self._locked_ips_until.pop(ip_addr, None)
+                self._failed_attempts_by_ip.pop(ip_addr, None)
             until = self._locked_until.get(key)
             if until and now < until:
                 remain = int(until - now) + 1
@@ -102,6 +112,12 @@ class UserService:
         key = (username.lower(), ip_addr)
         now = time.time()
         with self._attempt_lock:
+            ip_q = self._failed_attempts_by_ip.setdefault(ip_addr, deque())
+            while ip_q and now - ip_q[0] > LOGIN_WINDOW_SEC:
+                ip_q.popleft()
+            ip_q.append(now)
+            if len(ip_q) >= MAX_LOGIN_ATTEMPTS_PER_IP:
+                self._locked_ips_until[ip_addr] = now + LOGIN_LOCKOUT_SEC
             dq = self._failed_attempts.setdefault(key, deque())
             while dq and now - dq[0] > LOGIN_WINDOW_SEC:
                 dq.popleft()
@@ -135,7 +151,21 @@ class UserService:
             """,
             (username,),
         )
-        if not user or not verify_password(password, user["password_hash"]):
+        if not user:
+            # Chạy băm giả để không tiết lộ tên tài khoản qua độ trễ.
+            verify_password(password, "0" * 32 + "$" + "0" * 64)
+            self._record_failure(username, ip_addr)
+            self.write_audit(
+                None,
+                username,
+                ip_addr,
+                "LOGIN_FAILED",
+                "user",
+                username,
+                "Sai tên đăng nhập hoặc mật khẩu",
+            )
+            raise ProtocolError(ERR.INVALID_CREDENTIALS, "Sai tên đăng nhập hoặc mật khẩu")
+        if not verify_password(password, user["password_hash"]):
             self._record_failure(username, ip_addr)
             self.write_audit(
                 user["id"] if user else None,
@@ -170,6 +200,7 @@ class UserService:
                     **profile,
                 },
                 "server_time": now_iso(),
+                "must_change_password": verify_password("123456", user["password_hash"]),
             },
             kicked_conn_id,
         )
@@ -203,6 +234,7 @@ class UserService:
                 **profile,
             },
             "server_time": now_iso(),
+            "must_change_password": verify_password("123456", user["password_hash"]),
         }
 
     def logout(self, token: str | None, ip_addr: str) -> dict[str, Any]:
@@ -216,6 +248,10 @@ class UserService:
         new_pw = str(data.get("new_password", ""))
         if not old_pw or not new_pw:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu mật khẩu cũ hoặc mật khẩu mới")
+        if len(new_pw) < 8:
+            raise ProtocolError(ERR.INVALID_PARAM, "Mật khẩu mới phải có ít nhất 8 ký tự")
+        if new_pw == "123456":
+            raise ProtocolError(ERR.INVALID_PARAM, "Không được dùng mật khẩu mặc định")
         user = self.db.query_one("SELECT id, password_hash FROM users WHERE id = ?", (sess.user_id,))
         if not user or not verify_password(old_pw, user["password_hash"]):
             raise ProtocolError(ERR.INVALID_CREDENTIALS, "Mật khẩu cũ không đúng")

@@ -12,7 +12,7 @@
 ```text
 .
 ├─ common/              # Hằng số, tiện ích IP/SHA-256, đặc tả giao thức TCP Framing & JSON
-├─ server/              # TCP Server đa luồng, Server Dashboard (Tkinter/--nogui), SQLite DAL, Scheduler & 5 Services
+├─ server/              # TCP Server đa luồng, Server Dashboard (Tkinter/--nogui), SQLite DAL, Scheduler & 7 Services
 ├─ client/              # Socket Client (tự kết nối lại, heartbeat), hàng đợi lưu bài cục bộ, 5 màn hình Tkinter
 ├─ data/                # CSDL exam.db, file mẫu import (samples/), uploads/, exports/, backups/, logs/, archives/
 ├─ tests/               # Kiểm thử giao thức, nghiệp vụ, bảo mật, tải 100 client và check_no_web.py
@@ -49,7 +49,7 @@ Lệnh này tạo `data/exam.db` cùng bộ file mẫu tại `data/samples/` (15
 | `admin` | Quản trị (`ADMIN`) | Quản trị tài khoản, phân quyền, audit log |
 | `daotao01` | Đào tạo (`DAO_TAO`) | Học phần, kế hoạch, phòng/ca thi, danh sách SV |
 | `khoa01` | Khoa (`KHOA`) | Tạo đề, duyệt luồng Khoa, chuyển đề sang Khảo thí |
-| `khaothi01` | Khảo thí (`KHAO_THI`) | Tiếp nhận bàn giao đề, sinh mã đề, công bố điểm, lưu trữ |
+| `khaothi01` | Khảo thí (`KHAO_THI`) | Tiếp nhận bàn giao đề, sinh mã đề, công bố điểm, lưu trữ |F544-917A
 | `gv01` | Giảng viên (`GIANG_VIEN`) | Cờ **Trưởng Bộ môn** (nhập câu hỏi, tạo đề & phê duyệt đề) |
 | `gv02` | Giảng viên (`GIANG_VIEN`) | Nhập câu hỏi, tạo đề, gửi phản biện |
 | `gt01` | Giám thị (`GIAM_THI`) | Mở/đóng ca thi, giám sát thời gian thực, ghi sự cố |

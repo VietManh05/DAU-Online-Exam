@@ -59,6 +59,8 @@ class FileTransferManager:
         self._lock = threading.Lock()
         self._next_id = 1
         self._uploads: dict[int, UploadSession] = {}
+        self._active_uploads_by_conn: dict[str, int] = {}
+        self._max_active_uploads_per_conn = 2
 
     def _allocate_id(self) -> int:
         with self._lock:
@@ -78,6 +80,10 @@ class FileTransferManager:
         requested_transfer_id: int | None = None,
     ) -> dict[str, Any]:
         """Khởi tạo phiên nhận file: kiểm tra tên file, phần mở rộng, dung lượng."""
+        with self._lock:
+            active = self._active_uploads_by_conn.get(conn_id, 0)
+            if active >= self._max_active_uploads_per_conn:
+                raise ProtocolError(ERR.INVALID_STATE, "Kết nối đã có quá nhiều phiên upload đang chạy")
         if not name or not isinstance(name, str):
             raise ProtocolError(ERR.FILE_BAD_FORMAT, "Thiếu tên file")
         try:
@@ -130,6 +136,7 @@ class FileTransferManager:
                 file_obj=file_obj,
             )
             self._uploads[tid] = session
+            self._active_uploads_by_conn[conn_id] = self._active_uploads_by_conn.get(conn_id, 0) + 1
 
         logger.info(
             "Bắt đầu nhận file transfer_id=%s name=%s size=%s purpose=%s conn=%s",
@@ -179,6 +186,11 @@ class FileTransferManager:
 
         with self._lock:
             self._uploads.pop(transfer_id, None)
+            remaining = max(0, self._active_uploads_by_conn.get(conn_id, 1) - 1)
+            if remaining:
+                self._active_uploads_by_conn[conn_id] = remaining
+            else:
+                self._active_uploads_by_conn.pop(conn_id, None)
 
         with session.lock:
             try:
@@ -222,6 +234,7 @@ class FileTransferManager:
         if processor is not None:
             proc_result = processor(session)
             result.update(proc_result)
+        self._safe_unlink(session.final_path)
         return result
 
     def cleanup_connection(self, conn_id: str) -> None:
@@ -235,6 +248,9 @@ class FileTransferManager:
             except OSError:
                 pass
             self._safe_unlink(s.part_path)
+            self._safe_unlink(s.final_path)
+        with self._lock:
+            self._active_uploads_by_conn.pop(conn_id, None)
 
     @staticmethod
     def _safe_unlink(path: Path) -> None:

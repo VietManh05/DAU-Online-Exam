@@ -1,7 +1,7 @@
 # ASSUMPTIONS
 
 - `SO_CAU=30`, `SO_DE=5`, thời lượng mặc định 45 phút.
-- Cấu hình có thể thay đổi trong `config.json`.
+- Cấu hình thi đọc từ `config.json`: `so_cau`, `so_de`, `duration_minutes`, `ratios`, `max_overlap`, `late_entry_minutes`.
 - Cho phép vào muộn trong 10 phút đầu; mọi thí sinh kết thúc cùng `ends_at` của ca.
 - Một tài khoản chỉ giữ một phiên; phiên mới ngắt phiên cũ.
 - Điểm chỉ hiển thị khi `show_result=1`; cấu hình mặc định bật.

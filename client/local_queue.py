@@ -232,8 +232,15 @@ class PendingAnswerQueue:
             return None
 
         server_last_seq = int(res.get("last_seq", 0))
+        acknowledged = {
+            int(answer["question_id"]): int(answer["seq"])
+            for answer in res.get("answers", [])
+        }
         with self._lock:
-            to_remove = [qid for qid, it in self._pending.items() if it["seq"] <= server_last_seq]
+            to_remove = [
+                qid for qid, it in self._pending.items()
+                if acknowledged.get(qid, 0) >= int(it["seq"])
+            ]
             for qid in to_remove:
                 self._pending.pop(qid, None)
             self._seq = max(self._seq, server_last_seq)

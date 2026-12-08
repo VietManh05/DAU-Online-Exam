@@ -8,7 +8,7 @@ import threading
 from datetime import timedelta
 from typing import Any, Callable
 
-from common.constants import SUBMIT_GRACE_SEC
+from common.constants import LATE_ENTRY_MINUTES, SUBMIT_GRACE_SEC
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso, now_utc, parse_iso
 from server.db_manager import DatabaseManager
@@ -273,7 +273,8 @@ class ExamExecutionService:
         reg = self.db.query_one(
             """
             SELECT reg.*, es.status AS session_status, es.started_at, es.end_at,
-                   es.session_name, ec.code AS exam_code, p.duration_minutes, s.name AS subject_name
+                   es.session_name, ec.code AS exam_code, p.duration_minutes, p.scheduled_at,
+                   s.name AS subject_name
             FROM exam_registrations reg
             JOIN exam_sessions es ON es.id = reg.exam_session_id
             JOIN exam_plans p ON p.id = es.plan_id
@@ -297,6 +298,11 @@ class ExamExecutionService:
             raise ProtocolError(ERR.EXAM_NOT_STARTED, "Ca thi chưa được Giám thị mở")
         if reg["session_status"] in ("CLOSED", "ARCHIVED"):
             raise ProtocolError(ERR.EXAM_ENDED, "Ca thi đã kết thúc")
+
+        if sub is None:
+            scheduled_at = parse_iso(reg["scheduled_at"])
+            if now_utc() > scheduled_at + timedelta(minutes=LATE_ENTRY_MINUTES):
+                raise ProtocolError(ERR.EXAM_ENDED, f"Đã quá thời hạn vào thi ({LATE_ENTRY_MINUTES} phút)")
 
         rem = _remaining_seconds(reg["end_at"])
         if rem <= 0:

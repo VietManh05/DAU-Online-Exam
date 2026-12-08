@@ -15,7 +15,7 @@ from common.constants import BACKUPS_DIR, DB_PATH, MAX_BACKUP_KEEP
 logger = logging.getLogger("dau.server.db")
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 
 class DatabaseManager:
@@ -40,7 +40,7 @@ class DatabaseManager:
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA synchronous = FULL;")
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         with self._all_conns_lock:

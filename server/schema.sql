@@ -58,6 +58,20 @@ CREATE TABLE IF NOT EXISTS question_bank (
 
 CREATE INDEX IF NOT EXISTS idx_qbank_subject_diff ON question_bank(subject_id, difficulty);
 CREATE INDEX IF NOT EXISTS idx_qbank_norm ON question_bank(subject_id, normalized_content);
+CREATE TABLE IF NOT EXISTS login_failures (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username_norm TEXT NOT NULL,
+    ip_addr       TEXT NOT NULL,
+    failed_at     REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_failures_user_time ON login_failures(username_norm, failed_at);
+CREATE INDEX IF NOT EXISTS idx_login_failures_ip_time ON login_failures(ip_addr, failed_at);
+CREATE TABLE IF NOT EXISTS login_lockouts (
+    scope       TEXT NOT NULL CHECK (scope IN ('user', 'ip')),
+    scope_key   TEXT NOT NULL,
+    locked_until REAL NOT NULL,
+    PRIMARY KEY (scope, scope_key)
+);
 
 CREATE TABLE IF NOT EXISTS question_options (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -218,6 +232,10 @@ CREATE TABLE IF NOT EXISTS results (
     published       INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1))
 );
 
+CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);
+CREATE INDEX IF NOT EXISTS idx_exam_reg_student ON exam_registrations(student_id);
+CREATE INDEX IF NOT EXISTS idx_results_session ON results(exam_session_id);
+
 CREATE TABLE IF NOT EXISTS review_requests (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     result_id       INTEGER NOT NULL REFERENCES results(id) ON DELETE CASCADE,
@@ -282,6 +300,12 @@ CREATE TABLE IF NOT EXISTS exam_requests (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS exam_request_bank_questions (
+    request_id  INTEGER NOT NULL REFERENCES exam_requests(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES question_bank(id),
+    PRIMARY KEY (request_id, question_id)
+);
+
 CREATE TABLE IF NOT EXISTS exam_papers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     request_id INTEGER NOT NULL REFERENCES exam_requests(id) ON DELETE CASCADE,
@@ -291,6 +315,11 @@ CREATE TABLE IF NOT EXISTS exam_papers (
     status TEXT NOT NULL DEFAULT 'DA_TAO',
     created_at TEXT NOT NULL,
     UNIQUE(request_id, paper_no)
+);
+
+CREATE TABLE IF NOT EXISTS exam_request_papers (
+    paper_id INTEGER PRIMARY KEY REFERENCES exam_papers(id) ON DELETE CASCADE,
+    exam_id  INTEGER NOT NULL UNIQUE REFERENCES exams(id)
 );
 
 CREATE TABLE IF NOT EXISTS exam_paper_questions (

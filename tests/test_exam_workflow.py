@@ -38,14 +38,51 @@ def test_exam_request_workflow_generates_five_papers(tmp_path: Path) -> None:
     assert pdt_result["status"] == "DA_DUYET"
 
     khoa_result = svc.approve(khoa, {"request_id": created["id"]}, "127.0.0.1")
-    assert khoa_result["status"] == "DA_TAO_DE"
+    assert khoa_result["status"] == "DA_DUYET"
+    assert db.query_one("SELECT status FROM exam_requests WHERE id = ?", (created["id"],))["status"] == "DA_DUYET"
 
     generated = svc.generate_papers(khoa, {"request_id": created["id"], "so_cau": 30, "so_de": 5}, "127.0.0.1")
     assert generated["status"] == "DA_TAO_DE"
     assert len(generated["papers"]) == 5
 
+    regenerated = svc.generate_papers(khoa, {"request_id": created["id"], "so_cau": 30, "so_de": 5}, "127.0.0.1")
+    assert len(regenerated["papers"]) == 5
+
     sent = svc.send_to_khaothi(khoa, {"request_id": created["id"]}, "127.0.0.1")
     assert sent["status"] == "DA_XEP_LICH"
+    assert len(sent["exam_ids"]) == 5
+    bridged = db.query_all(
+        """SELECT e.id, e.total_questions, ec.code, COUNT(ecq.id) AS mapped_questions
+        FROM exam_request_papers rp
+        JOIN exam_papers p ON p.id = rp.paper_id
+        JOIN exams e ON e.id = rp.exam_id
+        JOIN exam_codes ec ON ec.exam_id = e.id
+        JOIN exam_code_questions ecq ON ecq.exam_code_id = ec.id
+        WHERE p.request_id = ? GROUP BY e.id, ec.id ORDER BY e.id""",
+        (created["id"],),
+    )
+    assert len(bridged) == 5
+    assert all(row["total_questions"] == 30 and row["mapped_questions"] == 30 for row in bridged)
+    assert all(db.query_one("SELECT COUNT(*) AS c FROM exam_plans WHERE exam_id = ?", (row["id"],))["c"] == 0 for row in bridged)
+    db.close_all()
+
+
+def test_send_to_khaothi_rejects_request_without_generated_papers(tmp_path: Path) -> None:
+    db = DatabaseManager(tmp_path / "empty-handover.db")
+    seed_database(db)
+    users = UserService(db, SessionManager())
+    svc = ExamWorkflowService(db, users)
+    gv = _session(db, "gv01")
+    dao = _session(db, "daotao01")
+    khoa = _session(db, "khoa01")
+    subject = db.query_one("SELECT id FROM subjects WHERE code='LTM'")
+    created = svc.create_request(gv, {"title": "Yêu cầu chưa có đề", "subject_id": subject["id"]}, "127.0.0.1")
+    svc.approve(dao, {"request_id": created["id"]}, "127.0.0.1")
+    svc.approve(khoa, {"request_id": created["id"]}, "127.0.0.1")
+
+    with pytest.raises(ProtocolError) as exc:
+        svc.send_to_khaothi(khoa, {"request_id": created["id"]}, "127.0.0.1")
+    assert exc.value.code == ERR.INVALID_STATE
     db.close_all()
 
 
@@ -77,6 +114,10 @@ def test_import_bank_uses_selected_subject(tmp_path: Path) -> None:
         "SELECT COUNT(*) AS c FROM question_bank WHERE subject_id = ?",
         (selected["id"],),
     )["c"] == before + 30
+
+    duplicate_import = svc.import_bank(gv, bank_path, "127.0.0.1", selected["id"])
+    assert duplicate_import["imported"] == 0
+    assert duplicate_import["skipped_duplicates"] == 30
 
     with pytest.raises(ProtocolError) as exc:
         svc.import_bank(gv, bank_path, "127.0.0.1", 999999)

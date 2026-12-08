@@ -396,21 +396,24 @@ class Router:
 
     @staticmethod
     def _authorize_file_purpose(sess: SessionInfo, purpose: str) -> None:
-        if purpose in ("QUESTION_IMPORT", "UPLOAD_BANK", "UPLOAD_BANK_BEGIN") and sess.role != ROLE_GIANG_VIEN:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Giảng viên được phép nhập ngân hàng câu hỏi")
-        if purpose == "QUESTION_IMPORT" and sess.role != ROLE_GIANG_VIEN:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Giảng viên được phép nhập ngân hàng câu hỏi")
+        if purpose in ("QUESTION_IMPORT", "UPLOAD_BANK", "UPLOAD_BANK_BEGIN"):
+            if sess.role != ROLE_GIANG_VIEN:
+                raise ProtocolError(ERR.FORBIDDEN, "Chỉ Giảng viên được phép nhập ngân hàng câu hỏi")
         if purpose == "STUDENT_IMPORT" and sess.role not in (ROLE_ADMIN, ROLE_DAO_TAO):
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ Admin hoặc Đào tạo được nhập danh sách sinh viên")
+        if purpose not in ("QUESTION_IMPORT", "UPLOAD_BANK", "UPLOAD_BANK_BEGIN", "STUDENT_IMPORT"):
+            raise ProtocolError(ERR.INVALID_PARAM, "Mục đích truyền file không được phép")
 
     def _process_uploaded_file(self, up: UploadSession, sess: SessionInfo) -> dict[str, Any]:
         if up.purpose in ("UPLOAD_BANK", "UPLOAD_BANK_BEGIN"):
             subject_id = int(up.params.get("subject_id", 0))
+            request_id = int(up.params.get("request_id", 0))
             return self.exam_workflow_service.import_bank(
                 sess,
                 up.final_path,
                 sess.ip_addr,
                 subject_id,
+                request_id,
             )
         if up.purpose == "QUESTION_IMPORT":
             subject_id = int(up.params.get("subject_id", 0))
@@ -423,6 +426,4 @@ class Router:
             return self.user_service.import_students_from_file(
                 up.final_path, sess.user_id, default_password=default_pw
             )
-        if up.purpose == "TEST_UPLOAD":
-            return {"verified": True}
         raise ProtocolError(ERR.INVALID_PARAM, f"Mục đích truyền file không hợp lệ: {up.purpose}")

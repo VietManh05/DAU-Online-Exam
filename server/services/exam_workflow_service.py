@@ -6,7 +6,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from common.constants import ROLE_DAO_TAO, ROLE_KHOA, ROLE_KHAO_THI
+from common.constants import (
+    DEFAULT_EXAM_DURATION_MINUTES,
+    DEFAULT_EXAM_QUESTIONS,
+    DEFAULT_PAPER_COUNT,
+    MAX_PAPER_OVERLAP,
+    PAPER_DIFFICULTY_RATIOS,
+    ROLE_DAO_TAO,
+    ROLE_KHOA,
+    ROLE_KHAO_THI,
+)
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso
 from server.services.bank_parser import parse_bank_file
@@ -25,6 +34,7 @@ class ExamWorkflowService:
         file_path: Path,
         ip_addr: str,
         subject_id: int = 0,
+        request_id: int = 0,
     ) -> dict[str, Any]:
         if actor.role != "GIANG_VIEN":
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ giảng viên được nhập ngân hàng")
@@ -39,25 +49,56 @@ class ExamWorkflowService:
             subject_id = subjects[0]["id"]
         if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
             raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
+        request = None
+        if request_id:
+            request = self.db.query_one(
+                "SELECT id, subject_id, status FROM exam_requests WHERE id = ?",
+                (request_id,),
+            )
+            if not request or request["subject_id"] != subject_id:
+                raise ProtocolError(ERR.INVALID_PARAM, "Yêu cầu kỳ thi không thuộc học phần đã chọn")
+            if request["status"] not in ("NHAP", "CHO_PDT_DUYET"):
+                raise ProtocolError(ERR.INVALID_STATE, "Không thể nhập câu hỏi sau khi yêu cầu đã được duyệt")
         now = now_iso()
         imported = 0
+        skipped_duplicates = 0
         with self.db.transaction() as conn:
             for item in result["questions"]:
-                cur = conn.execute(
-                    """INSERT INTO question_bank
-                    (subject_id, topic, difficulty, content, normalized_content, created_by, created_at, updated_at)
-                    VALUES (?, 'Ngân hàng demo', ?, ?, ?, ?, ?, ?)""",
-                    (subject_id, item["difficulty"], item["content"], " ".join(item["content"].lower().split()), actor.user_id, now, now),
-                )
-                qid = cur.lastrowid
-                for opt in item["options"]:
-                    conn.execute(
-                        "INSERT INTO question_options (question_id, option_order, content, is_correct) VALUES (?, ?, ?, ?)",
-                        (qid, ord(opt["order"]) - 64, opt["content"], 1 if opt["order"] == item["correct"] else 0),
+                normalized = " ".join(item["content"].lower().split())
+                existing = conn.execute(
+                    "SELECT id FROM question_bank WHERE subject_id = ? AND normalized_content = ?",
+                    (subject_id, normalized),
+                ).fetchone()
+                if existing:
+                    qid = existing["id"]
+                    skipped_duplicates += 1
+                else:
+                    cur = conn.execute(
+                        """INSERT INTO question_bank
+                        (subject_id, topic, difficulty, content, normalized_content, created_by, created_at, updated_at)
+                        VALUES (?, 'Ngân hàng demo', ?, ?, ?, ?, ?, ?)""",
+                        (subject_id, item["difficulty"], item["content"], normalized, actor.user_id, now, now),
                     )
-                imported += 1
+                    qid = cur.lastrowid
+                    for opt in item["options"]:
+                        conn.execute(
+                            "INSERT INTO question_options (question_id, option_order, content, is_correct) VALUES (?, ?, ?, ?)",
+                            (qid, ord(opt["order"]) - 64, opt["content"], 1 if opt["order"] == item["correct"] else 0),
+                        )
+                    imported += 1
+                if request:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO exam_request_bank_questions (request_id, question_id) VALUES (?, ?)",
+                        (request_id, qid),
+                    )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "UPLOAD_BANK_END", "bank", str(imported), f"Đã nhập {imported} câu")
-        return {"verified": True, "errors": [], "stats": result["stats"], "imported": imported}
+        return {
+            "verified": True,
+            "errors": [],
+            "stats": result["stats"],
+            "imported": imported,
+            "skipped_duplicates": skipped_duplicates,
+        }
 
     def create_request(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         if actor.role != "GIANG_VIEN":
@@ -70,13 +111,23 @@ class ExamWorkflowService:
         if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
             raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
         now = now_iso()
-        request_id = self.db.execute(
-            """INSERT INTO exam_requests
-            (title, subject_id, bank_file, status, created_by, created_at, updated_at)
-            VALUES (?, ?, ?, 'NHAP', ?, ?, ?)""",
-            (title, subject_id, bank_file, actor.user_id, now, now),
-        )
-        self.db.execute("UPDATE exam_requests SET status='CHO_PDT_DUYET', updated_at=? WHERE id=?", (now, request_id))
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                """INSERT INTO exam_requests
+                (title, subject_id, bank_file, status, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, 'NHAP', ?, ?, ?)""",
+                (title, subject_id, bank_file, actor.user_id, now, now),
+            )
+            request_id = cur.lastrowid
+            conn.execute(
+                """INSERT INTO exam_request_bank_questions (request_id, question_id)
+                SELECT ?, id FROM question_bank WHERE subject_id = ?""",
+                (request_id, subject_id),
+            )
+            conn.execute(
+                "UPDATE exam_requests SET status='CHO_PDT_DUYET', updated_at=? WHERE id=?",
+                (now, request_id),
+            )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "CREATE_EXAM_REQUEST", "exam_request", str(request_id), title)
         return {"id": request_id, "status": "CHO_PDT_DUYET", "title": title}
 
@@ -111,7 +162,7 @@ class ExamWorkflowService:
         elif actor.role == ROLE_KHOA:
             if row["status"] != "DA_DUYET":
                 raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu chưa được PĐT duyệt")
-            status = "DA_TAO_DE"
+            status = "DA_DUYET"
             actor_field = "khoa_by"
         else:
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ PĐT hoặc Khoa được duyệt")
@@ -144,21 +195,32 @@ class ExamWorkflowService:
         if actor.role != ROLE_KHOA:
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ Khoa được tạo đề")
         request_id = int(data.get("request_id", 0))
-        so_cau = int(data.get("so_cau", 30))
-        so_de = int(data.get("so_de", 5))
-        max_overlap = float(data.get("max_overlap", 0.40))
+        so_cau = int(data.get("so_cau", DEFAULT_EXAM_QUESTIONS))
+        so_de = int(data.get("so_de", DEFAULT_PAPER_COUNT))
+        max_overlap = float(data.get("max_overlap", MAX_PAPER_OVERLAP))
         row = self.db.query_one("SELECT * FROM exam_requests WHERE id=?", (request_id,))
         if not row:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu")
-        if row["status"] not in ("DA_DUYET", "DA_TAO_DE"):
+        if row["status"] not in ("DA_DUYET", "DA_TAO_DE") or not row["khoa_by"]:
             raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu chưa ở trạng thái cho phép tạo đề")
+
+        existing = self.db.query_one(
+            """SELECT COUNT(*) AS cnt FROM exam_papers p
+            LEFT JOIN exam_request_papers rp ON rp.paper_id = p.id
+            WHERE p.request_id = ? AND rp.paper_id IS NOT NULL""",
+            (request_id,),
+        )
+        if existing and existing["cnt"]:
+            raise ProtocolError(ERR.INVALID_STATE, "Đề đã bàn giao, không thể tạo lại")
 
         qs = self.db.query_all(
             """SELECT q.id, q.content, q.difficulty,
             (SELECT json_group_array(json_object('order', CASE option_order WHEN 1 THEN 'A' WHEN 2 THEN 'B' WHEN 3 THEN 'C' ELSE 'D' END, 'content', content))
              FROM question_options o WHERE o.question_id=q.id) AS options_json
-             FROM question_bank q WHERE q.subject_id=?""",
-            (row["subject_id"],),
+             FROM question_bank q
+             JOIN exam_request_bank_questions rbq ON rbq.question_id = q.id
+             WHERE rbq.request_id = ? AND q.subject_id = ?""",
+            (request_id, row["subject_id"]),
         )
         questions = []
         for q in qs:
@@ -168,13 +230,14 @@ class ExamWorkflowService:
                 options = []
             questions.append({"id": q["id"], "content": q["content"], "difficulty": q["difficulty"], "options": options})
         try:
-            papers = generate_papers(questions, so_cau, so_de, (50, 30, 20), max_overlap)
+            papers = generate_papers(questions, so_cau, so_de, PAPER_DIFFICULTY_RATIOS, max_overlap)
         except ValueError as exc:
             raise ProtocolError(ERR.INVALID_PARAM, str(exc)) from exc
 
         now = now_iso()
         created: list[dict[str, Any]] = []
         with self.db.transaction() as conn:
+            conn.execute("DELETE FROM exam_papers WHERE request_id = ?", (request_id,))
             for paper in papers:
                 cur = conn.execute(
                     "INSERT INTO exam_papers (request_id, paper_no, seed, title, status, created_at) VALUES (?, ?, ?, ?, 'DA_TAO', ?)",
@@ -211,12 +274,21 @@ class ExamWorkflowService:
         if not paper:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy đề")
         rows = self.db.query_all(
-            """SELECT pq.position, pq.option_order, q.content
+            """SELECT pq.position, pq.option_order, q.content,
+                      (SELECT json_group_array(json_object(
+                          'order', CASE o.option_order WHEN 1 THEN 'A' WHEN 2 THEN 'B' WHEN 3 THEN 'C' ELSE 'D' END,
+                          'content', o.content
+                      )) FROM question_options o WHERE o.question_id = q.id) AS options_json
             FROM exam_paper_questions pq
             JOIN question_bank q ON q.id=pq.question_id
             WHERE pq.paper_id=? ORDER BY pq.position""",
             (paper_id,),
         )
+        for question in rows:
+            try:
+                question["options"] = json.loads(question.pop("options_json") or "[]")
+            except json.JSONDecodeError:
+                question["options"] = []
         return {"paper": paper, "questions": rows}
 
     def send_to_khaothi(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
@@ -228,7 +300,103 @@ class ExamWorkflowService:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu")
         if row["status"] != "DA_TAO_DE":
             raise ProtocolError(ERR.INVALID_STATE, "Chưa tạo đề hoặc đề chưa ở trạng thái hợp lệ")
+        papers = self.db.query_all(
+            """SELECT p.* FROM exam_papers p
+            WHERE p.request_id = ? AND NOT EXISTS (
+                SELECT 1 FROM exam_request_papers rp WHERE rp.paper_id = p.id
+            )
+            ORDER BY p.paper_no""",
+            (request_id,),
+        )
+        if not papers:
+            raise ProtocolError(ERR.INVALID_STATE, "Không có đề hợp lệ để bàn giao")
+
         now = now_iso()
-        self.db.execute("UPDATE exam_requests SET status='DA_XEP_LICH', updated_at=? WHERE id=?", (now, request_id))
-        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SEND_TO_KHAOTHI", "exam_request", str(request_id), "Chuyển sang Khảo thí")
-        return {"request_id": request_id, "status": "DA_XEP_LICH"}
+        recipient = self.db.query_one(
+            "SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE r.code = ? AND u.is_active = 1 ORDER BY u.id LIMIT 1",
+            (ROLE_KHAO_THI,),
+        )
+        if not recipient:
+            raise ProtocolError(ERR.INVALID_STATE, "Chưa có tài khoản Khảo thí đang hoạt động")
+
+        exam_ids: list[int] = []
+        with self.db.transaction() as conn:
+            for paper in papers:
+                paper_questions = conn.execute(
+                    """SELECT pq.question_id, pq.position, pq.option_order, pq.points
+                    FROM exam_paper_questions pq WHERE pq.paper_id=? ORDER BY pq.position""",
+                    (paper["id"],),
+                ).fetchall()
+                if not paper_questions:
+                    raise ProtocolError(ERR.INVALID_STATE, f"Đề {paper['paper_no']} chưa có câu hỏi")
+                q_count = len(paper_questions)
+                counts = {diff: 0 for diff in ("de", "tb", "kho")}
+                for item in paper_questions:
+                    question = conn.execute(
+                        "SELECT difficulty FROM question_bank WHERE id = ?",
+                        (item["question_id"],),
+                    ).fetchone()
+                    counts[question["difficulty"]] += 1
+                cur_exam = conn.execute(
+                    """INSERT INTO exams
+                    (subject_id, title, total_questions, duration_minutes, easy_count, medium_count, hard_count,
+                     status, created_by, approved_by, review_note, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'LOCKED', ?, ?, ?, ?, ?)""",
+                    (
+                        row["subject_id"], paper["title"], q_count, DEFAULT_EXAM_DURATION_MINUTES,
+                        counts["de"], counts["tb"], counts["kho"], actor.user_id, actor.user_id,
+                        "Được bàn giao từ yêu cầu kỳ thi", now, now,
+                    ),
+                )
+                exam_id = cur_exam.lastrowid
+                exam_ids.append(exam_id)
+                cur_code = conn.execute(
+                    "INSERT INTO exam_codes (exam_id, code, created_by, created_at) VALUES (?, ?, ?, ?)",
+                    (exam_id, f"P{paper['paper_no']:02d}", actor.user_id, now),
+                )
+                code_id = cur_code.lastrowid
+                for item in paper_questions:
+                    qid = item["question_id"]
+                    option_order = json.loads(item["option_order"])
+                    options = conn.execute(
+                        "SELECT id, option_order, is_correct FROM question_options WHERE question_id = ? ORDER BY option_order",
+                        (qid,),
+                    ).fetchall()
+                    option_ids = {option["option_order"]: option for option in options}
+                    display_ids = []
+                    for letter in option_order:
+                        order = ord(letter) - 64
+                        if order not in option_ids:
+                            raise ProtocolError(ERR.INVALID_STATE, f"Câu hỏi {qid} thiếu phương án {letter}")
+                        display_ids.append(option_ids[order]["id"])
+                    correct = next((option["id"] for option in options if option["is_correct"]), None)
+                    if correct is None:
+                        raise ProtocolError(ERR.INVALID_STATE, f"Câu hỏi {qid} chưa có đáp án đúng")
+                    conn.execute(
+                        "INSERT INTO exam_questions (exam_id, question_id, position, points) VALUES (?, ?, ?, ?)",
+                        (exam_id, qid, item["position"], item["points"]),
+                    )
+                    conn.execute(
+                        """INSERT INTO exam_code_questions
+                        (exam_code_id, question_id, display_order, option_order_json, correct_option_id, points)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                        (
+                            code_id, qid, item["position"],
+                            json.dumps(display_ids), correct, item["points"],
+                        ),
+                    )
+                conn.execute(
+                    "INSERT INTO exam_request_papers (paper_id, exam_id) VALUES (?, ?)",
+                    (paper["id"], exam_id),
+                )
+                conn.execute(
+                    """INSERT INTO handover_logs (exam_id, from_user_id, to_user_id, note, handed_over_at)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    (exam_id, actor.user_id, recipient["id"], f"Bàn giao đề #{paper['paper_no']} từ yêu cầu #{request_id}", now),
+                )
+            conn.execute(
+                "UPDATE exam_requests SET status='DA_XEP_LICH', updated_at=? WHERE id=?",
+                (now, request_id),
+            )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SEND_TO_KHAOTHI", "exam_request", str(request_id), f"Bàn giao {len(exam_ids)} đề")
+        return {"request_id": request_id, "status": "DA_XEP_LICH", "exam_ids": exam_ids}

@@ -167,10 +167,11 @@ def test_file_transfer_20mb_and_corrupt_checksum(tmp_path: Path) -> None:
         progress_hits: list[tuple[int, int]] = []
         res = client.upload_file(
             big_file,
-            purpose="TEST_UPLOAD",
+            purpose="QUESTION_IMPORT",
+            params={"subject_id": 1, "duplicate_mode": "skip"},
             progress_cb=lambda s, t: progress_hits.append((s, t)),
         )
-        assert res["verified"] is True
+        assert res["purpose"] == "QUESTION_IMPORT"
         assert res["size"] == target_size
         assert res["sha256"] == sha256_file(big_file)
         assert len(progress_hits) > 1
@@ -179,7 +180,7 @@ def test_file_transfer_20mb_and_corrupt_checksum(tmp_path: Path) -> None:
         bad_ext = tmp_path / "evil.exe"
         bad_ext.write_bytes(b"mz")
         with pytest.raises(ClientError) as e_ext:
-            client.upload_file(bad_ext, purpose="TEST_UPLOAD")
+            client.upload_file(bad_ext, purpose="QUESTION_IMPORT", params={"subject_id": 1})
         assert e_ext.value.code == ERR.FILE_BAD_FORMAT
 
         # 3. File sai checksum 1 byte -> lỗi 3002 và xóa file .part
@@ -191,7 +192,7 @@ def test_file_transfer_20mb_and_corrupt_checksum(tmp_path: Path) -> None:
                 "name": "sample.csv",
                 "size": 11,
                 "sha256": "0" * 64,  # cố tình sai SHA-256
-                "purpose": "TEST_UPLOAD",
+                "purpose": "QUESTION_IMPORT",
             },
         )
         tid = begin["transfer_id"]

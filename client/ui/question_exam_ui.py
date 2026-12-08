@@ -7,6 +7,14 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
 
 from common.protocol import ACTIONS
+from common.constants import (
+    DEFAULT_EXAM_DURATION_MINUTES,
+    DEFAULT_EXAM_QUESTIONS,
+    DEFAULT_PAPER_COUNT,
+    MAX_PAPER_OVERLAP,
+    ROLE_GIANG_VIEN,
+    ROLE_KHOA,
+)
 from client.socket_client import SocketClient
 from client.ui.helpers import format_err, run_async
 from server.services.subject_exam_service import calc_quota
@@ -197,6 +205,12 @@ class QuestionBankFrame(ttk.Frame):
         sid = self._selected_subject_id()
         if not sid:
             return
+        request_id = simpledialog.askinteger(
+            "Gắn vào yêu cầu",
+            "Nhập ID yêu cầu kỳ thi (để trống nếu nhập vào ngân hàng chung):",
+            parent=self,
+            minvalue=1,
+        )
         path = filedialog.askopenfilename(
             title="Chọn file ngân hàng câu hỏi (.xlsx, .csv, .docx)",
             filetypes=[("Supported files", "*.xlsx *.csv *.docx")],
@@ -239,8 +253,12 @@ class QuestionBankFrame(ttk.Frame):
             self,
             lambda: self.client.upload_file(
                 path,
-                purpose="QUESTION_IMPORT",
-                params={"subject_id": sid, "duplicate_mode": "skip"},
+                purpose="UPLOAD_BANK" if request_id else "QUESTION_IMPORT",
+                params={
+                    "subject_id": sid,
+                    "request_id": request_id,
+                    "duplicate_mode": "skip",
+                },
                 progress_cb=_on_progress,
             ),
             _done,
@@ -271,6 +289,12 @@ class ExamBuilderFrame(ttk.Frame):
         ttk.Button(bar, text="Gửi phản biện", command=self._submit_review).pack(side=tk.LEFT, padx=4)
 
         user = self.client.user or {}
+        if user.get("role") == ROLE_GIANG_VIEN:
+            ttk.Button(bar, text="+ Tạo yêu cầu kỳ thi", command=self._create_exam_request).pack(side=tk.LEFT, padx=4)
+        elif user.get("role") == ROLE_KHOA:
+            ttk.Button(bar, text="Duyệt yêu cầu đã bàn giao", command=self._approve_pending_request).pack(side=tk.RIGHT, padx=4)
+            ttk.Button(bar, text="Sinh 4-6 đề", command=self._generate_workflow_papers).pack(side=tk.RIGHT, padx=4)
+            ttk.Button(bar, text="Chuyển đề sang Khảo thí", command=self._send_workflow_request).pack(side=tk.RIGHT, padx=4)
         if user.get("is_head_of_dept"):
             ttk.Button(bar, text="✔ Phê duyệt đề (Trưởng BM)", command=self._approve_exam).pack(side=tk.RIGHT, padx=4)
             ttk.Button(bar, text="✘ Yêu cầu sửa", command=self._reject_exam).pack(side=tk.RIGHT, padx=4)
@@ -324,6 +348,125 @@ class ExamBuilderFrame(ttk.Frame):
             messagebox.showwarning("Chú ý", "Chọn 1 đề thi trong bảng")
             return None
         return int(sel[0])
+
+    def _create_exam_request(self) -> None:
+        if not self._subjects:
+            messagebox.showwarning("Chú ý", "Chưa có học phần")
+            return
+        subject_options = [f"{s['id']} - {s['code']} ({s['name']})" for s in self._subjects]
+        dlg = tk.Toplevel(self)
+        dlg.title("Tạo yêu cầu kỳ thi")
+        dlg.geometry("520x220")
+        dlg.grab_set()
+        v_subject = tk.StringVar(value=subject_options[0])
+        v_title = tk.StringVar(value="Thi cuối kỳ")
+        tk.Label(dlg, text="Học phần:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=8)
+        ttk.Combobox(dlg, textvariable=v_subject, values=subject_options, state="readonly", width=38).grid(row=0, column=1, padx=8, pady=8)
+        tk.Label(dlg, text="Tên kỳ thi:").grid(row=1, column=0, sticky=tk.W, padx=10, pady=8)
+        ttk.Entry(dlg, textvariable=v_title, width=41).grid(row=1, column=1, padx=8, pady=8)
+
+        def _submit() -> None:
+            payload = {
+                "subject_id": int(v_subject.get().split(" - ")[0]),
+                "title": v_title.get().strip(),
+                "bank_file": "",
+            }
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.CREATE_EXAM_REQUEST, payload),
+                lambda r: (
+                    dlg.destroy(),
+                    messagebox.showinfo(
+                        "Đã tạo yêu cầu",
+                        f"Yêu cầu #{r['id']} đã gửi cho Phòng Đào tạo.\n"
+                        f"Sau khi duyệt, dùng Tải ngân hàng câu hỏi để gắn câu hỏi vào yêu cầu.",
+                    ),
+                    self.refresh(),
+                ),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Gửi yêu cầu", command=_submit).grid(row=2, column=1, sticky=tk.E, padx=10, pady=14)
+
+    def _approve_pending_request(self) -> None:
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.LIST_PENDING_EXAMS, {"status": "DA_DUYET"}),
+            lambda r: self._pick_request_and_act(
+                r.get("items", []),
+                "Duyệt yêu cầu kỳ thi",
+                lambda request_id: self.client.request(
+                    ACTIONS.APPROVE_EXAM,
+                    {"request_id": request_id},
+                ),
+            ),
+        )
+
+    def _generate_workflow_papers(self) -> None:
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.LIST_PENDING_EXAMS, {}),
+            lambda r: self._pick_request_and_act(
+                [x for x in r.get("items", []) if x["status"] in ("DA_DUYET", "DA_TAO_DE")],
+                "Sinh đề cho yêu cầu",
+                lambda request_id: self.client.request(
+                    ACTIONS.GENERATE_PAPERS,
+                    {
+                        "request_id": request_id,
+                        "so_cau": DEFAULT_EXAM_QUESTIONS,
+                        "so_de": DEFAULT_PAPER_COUNT,
+                        "max_overlap": MAX_PAPER_OVERLAP,
+                    },
+                ),
+            ),
+        )
+
+    def _send_workflow_request(self) -> None:
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.LIST_PENDING_EXAMS, {"status": "DA_TAO_DE"}),
+            lambda r: self._pick_request_and_act(
+                r.get("items", []),
+                "Chuyển đề sang Khảo thí",
+                lambda request_id: self.client.request(
+                    ACTIONS.SEND_TO_KHAOTHI,
+                    {"request_id": request_id},
+                ),
+            ),
+        )
+
+    def _pick_request_and_act(
+        self,
+        items: list[dict[str, Any]],
+        title: str,
+        action,
+    ) -> None:
+        if not items:
+            messagebox.showinfo(title, "Không có yêu cầu ở trạng thái phù hợp")
+            return
+        opts = [f"{r['id']} - {r['title']} [{r['status']}]" for r in items]
+        chosen = tk.StringVar(value=opts[0])
+        dlg = tk.Toplevel(self)
+        dlg.title(title)
+        dlg.geometry("520x150")
+        dlg.grab_set()
+        tk.Label(dlg, text="Yêu cầu:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=10)
+        ttk.Combobox(dlg, textvariable=chosen, values=opts, state="readonly", width=55).grid(row=0, column=1, padx=8, pady=10)
+
+        def _submit() -> None:
+            request_id = int(chosen.get().split(" - ")[0])
+            run_async(
+                dlg,
+                lambda: action(request_id),
+                lambda r: (
+                    dlg.destroy(),
+                    messagebox.showinfo(title, "Thao tác thành công"),
+                    self.refresh(),
+                ),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Thực hiện", command=_submit).grid(row=1, column=1, sticky=tk.E, padx=10, pady=12)
 
     def _create_exam_dialog(self) -> None:
         if not self._subjects:

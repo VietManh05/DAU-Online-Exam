@@ -304,6 +304,8 @@ class TrainingOrganizationFrame(ttk.Frame):
         p_bar = tk.Frame(tab_plan, pady=6)
         p_bar.pack(fill=tk.X, padx=6)
         ttk.Button(p_bar, text="Tải lại", command=self.refresh_all).pack(side=tk.LEFT, padx=2)
+        ttk.Button(p_bar, text="Duyệt yêu cầu kỳ thi", command=self._approve_exam_request).pack(side=tk.LEFT, padx=4)
+        ttk.Button(p_bar, text="Từ chối yêu cầu kỳ thi", command=self._reject_exam_request).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="+ Lập kế hoạch thi", command=self._create_plan_dialog).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="+ Xếp phòng & Tạo ca", command=self._assign_room_dialog).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="Thêm thí sinh vào ca", command=self._import_candidates_dialog).pack(side=tk.LEFT, padx=4)
@@ -331,6 +333,57 @@ class TrainingOrganizationFrame(ttk.Frame):
     def refresh_all(self) -> None:
         self._load_subjects()
         self._load_plans_and_sessions()
+
+    def _pick_pending_request(self, status: str, title: str, callback) -> None:
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.LIST_PENDING_EXAMS, {"status": status}),
+            lambda r: self._render_pending_request_choice(r.get("items", []), title, callback),
+        )
+
+    def _render_pending_request_choice(self, items: list[dict[str, Any]], title: str, callback) -> None:
+        if not items:
+            messagebox.showinfo(title, "Không có yêu cầu ở trạng thái phù hợp")
+            return
+        opts = [f"{row['id']} - {row['title']}" for row in items]
+        chosen = tk.StringVar(value=opts[0])
+        dlg = tk.Toplevel(self)
+        dlg.title(title)
+        dlg.geometry("520x150")
+        dlg.grab_set()
+        tk.Label(dlg, text="Yêu cầu:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=10)
+        ttk.Combobox(dlg, textvariable=chosen, values=opts, state="readonly", width=55).grid(row=0, column=1, padx=8, pady=10)
+
+        def _submit() -> None:
+            request_id = int(chosen.get().split(" - ")[0])
+            run_async(
+                dlg,
+                lambda: callback(request_id),
+                lambda _: (dlg.destroy(), messagebox.showinfo(title, "Thao tác thành công"), self.refresh_all()),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Thực hiện", command=_submit).grid(row=1, column=1, sticky=tk.E, padx=10, pady=12)
+
+    def _approve_exam_request(self) -> None:
+        self._pick_pending_request(
+            "CHO_PDT_DUYET",
+            "Duyệt yêu cầu kỳ thi",
+            lambda request_id: self.client.request(ACTIONS.APPROVE_EXAM, {"request_id": request_id}),
+        )
+
+    def _reject_exam_request(self) -> None:
+        def _reject(request_id: int) -> dict[str, Any]:
+            reason = simpledialog.askstring("Từ chối yêu cầu", "Lý do từ chối:", parent=self)
+            if not reason:
+                raise ValueError("Phải nhập lý do từ chối")
+            return self.client.request(ACTIONS.REJECT_EXAM, {"request_id": request_id, "reason": reason})
+
+        self._pick_pending_request(
+            "CHO_PDT_DUYET",
+            "Từ chối yêu cầu kỳ thi",
+            _reject,
+        )
 
     def _load_subjects(self) -> None:
         run_async(self, lambda: self.client.request(ACTIONS.SUBJECT_LIST, {}), self._render_subjects)

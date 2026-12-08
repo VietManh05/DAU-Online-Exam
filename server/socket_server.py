@@ -277,7 +277,10 @@ class SocketServer:
                     resp = make_error(req_id=req_id, code=exc.code, message=exc.message)
                 except Exception as exc:
                     logger.exception("Lỗi không mong đợi khi xử lý %s từ %s", action, peer)
-                    resp = make_error(req_id=req_id, code=ERR.SERVER_ERROR, message=f"Lỗi máy chủ: {exc}")
+                    if isinstance(exc, (ValueError, TypeError)):
+                        resp = make_error(req_id=req_id, code=ERR.INVALID_PARAM, message="Tham số yêu cầu không hợp lệ")
+                    else:
+                        resp = make_error(req_id=req_id, code=ERR.SERVER_ERROR, message="Lỗi máy chủ nội bộ")
 
                 # Cập nhật thông tin user trên bảng kết nối
                 self._sync_conn_identity(conn, action, ctx)

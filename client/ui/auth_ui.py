@@ -251,6 +251,16 @@ class ClientMainApp:
 
         def _ok(_res: dict[str, Any]) -> None:
             self._open_role_workspace()
+            if _res.get("must_change_password"):
+                self.root.after(
+                    50,
+                    lambda: messagebox.showinfo(
+                        "Đổi mật khẩu bắt buộc",
+                        "Tài khoản đang dùng mật khẩu mặc định. Vui lòng đổi ngay.",
+                        parent=self.root,
+                    ),
+                )
+                self.root.after(100, self._change_password)
 
         def _err(exc: Exception) -> None:
             self.btn_login.configure(state=tk.NORMAL, text="Đăng nhập hệ thống")
@@ -277,6 +287,7 @@ class ClientMainApp:
             nb.add(ReportAuditFrame(nb, self.client), text="Nhật ký hệ thống & Báo cáo")
         elif role == ROLE_DAO_TAO:
             nb.add(TrainingOrganizationFrame(nb, self.client), text="Học phần, Kế hoạch & Phòng thi")
+            nb.add(ExamBuilderFrame(nb, self.client), text="Phòng Đào tạo - Duyệt yêu cầu kỳ thi")
             nb.add(ReportAuditFrame(nb, self.client), text="Báo cáo & Lưu trữ")
         elif role == ROLE_KHOA:
             nb.add(ExamBuilderFrame(nb, self.client), text="Khoa - Tạo đề & Chuyển Khảo thí")

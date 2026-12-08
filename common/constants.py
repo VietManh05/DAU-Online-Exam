@@ -1,6 +1,7 @@
 """Hằng số cấu hình dùng chung cho toàn bộ hệ thống DAU Online Exam."""
 
 from pathlib import Path
+import json
 
 # Thư mục gốc dự án
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -12,6 +13,34 @@ BACKUPS_DIR = DATA_DIR / "backups"
 LOGS_DIR = DATA_DIR / "logs"
 SAMPLES_DIR = DATA_DIR / "samples"
 ARCHIVES_DIR = DATA_DIR / "archives"
+CONFIG_PATH = BASE_DIR / "config.json"
+
+
+def _load_exam_config() -> dict:
+    try:
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Không thể đọc cấu hình hệ thống tại {CONFIG_PATH}: {exc}") from exc
+
+    ratios = config.get("ratios", {})
+    if (
+        not isinstance(ratios, dict)
+        or set(ratios) != {"de", "tb", "kho"}
+        or any(not isinstance(value, int) or value < 0 for value in ratios.values())
+        or sum(ratios.values()) != 100
+    ):
+        raise RuntimeError("config.json: ratios phải gồm de/tb/kho và tổng bằng 100")
+    for key in ("so_cau", "so_de", "duration_minutes", "late_entry_minutes"):
+        if not isinstance(config.get(key), int) or config[key] <= 0:
+            raise RuntimeError(f"config.json: {key} phải là số nguyên dương")
+    if not 4 <= config["so_de"] <= 6:
+        raise RuntimeError("config.json: so_de phải từ 4 đến 6")
+    if not isinstance(config.get("max_overlap"), (int, float)) or not 0 <= config["max_overlap"] <= 1:
+        raise RuntimeError("config.json: max_overlap phải nằm trong khoảng 0..1")
+    return config
+
+
+EXAM_CONFIG = _load_exam_config()
 
 # Mạng & giao thức TCP
 DEFAULT_HOST = "0.0.0.0"
@@ -38,14 +67,18 @@ PBKDF2_ITERATIONS = 200_000
 MAX_LOGIN_ATTEMPTS = 5
 LOGIN_WINDOW_SEC = 10 * 60         # 10 phút
 LOGIN_LOCKOUT_SEC = 5 * 60         # Khóa 5 phút
+MAX_LOGIN_ATTEMPTS_PER_IP = 30
 
 # Thi cử & chấm điểm
-DEFAULT_EXAM_QUESTIONS = 50
+DEFAULT_EXAM_QUESTIONS = EXAM_CONFIG["so_cau"]
+DEFAULT_PAPER_COUNT = EXAM_CONFIG["so_de"]
+DEFAULT_EXAM_DURATION_MINUTES = EXAM_CONFIG["duration_minutes"]
+MAX_PAPER_OVERLAP = float(EXAM_CONFIG["max_overlap"])
+LATE_ENTRY_MINUTES = EXAM_CONFIG["late_entry_minutes"]
 DIFFICULTY_RATIOS = {
-    "de": 0.50,
-    "tb": 0.30,
-    "kho": 0.20,
+    key: value / 100 for key, value in EXAM_CONFIG["ratios"].items()
 }
+PAPER_DIFFICULTY_RATIOS = tuple(EXAM_CONFIG["ratios"][k] for k in ("de", "tb", "kho"))
 ANSWER_RETRY_SEC = 3.0
 SYNC_INTERVAL_SEC = 30
 SUBMIT_GRACE_SEC = 5
