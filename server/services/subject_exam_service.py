@@ -13,7 +13,7 @@ from typing import Any
 import docx
 import openpyxl
 
-from common.constants import DEFAULT_EXAM_QUESTIONS, DIFFICULTY_RATIOS, EXPORTS_DIR
+from common.constants import DEFAULT_EXAM_QUESTIONS, DIFFICULTY_RATIOS, EXPORTS_DIR, ROLE_TRUONG_KHOA
 from common.protocol import ERR, ProtocolError
 from common.utils import normalize_difficulty, normalize_question_text, now_iso
 from server.db_manager import DatabaseManager
@@ -669,8 +669,8 @@ class SubjectExamService:
         return {"exam_id": eid, "status": "PENDING_REVIEW"}
 
     def approve_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        if not actor.is_head_of_dept:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Bộ môn/Khoa mới được phê duyệt đề")
+        if actor.role != ROLE_TRUONG_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa mới được phê duyệt đề")
         eid = int(data.get("exam_id", 0))
         exam = self.db.query_one("SELECT * FROM exams WHERE id = ?", (eid,))
         if not exam:
@@ -686,8 +686,8 @@ class SubjectExamService:
         return {"exam_id": eid, "status": "APPROVED"}
 
     def reject_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        if not actor.is_head_of_dept:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Bộ môn/Khoa mới được từ chối đề")
+        if actor.role != ROLE_TRUONG_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa mới được từ chối đề")
         eid = int(data.get("exam_id", 0))
         note = str(data.get("note", "")).strip()
         if not note:

@@ -86,6 +86,44 @@ class UserService:
             (user_id, username, ip_addr, action, target_type, str(target_id), detail, now_iso()),
         )
 
+    def create_notification(
+        self,
+        user_id: int,
+        action: str,
+        title: str,
+        message: str = "",
+        entity_type: str = "",
+        entity_id: str = "",
+    ) -> int:
+        return self.db.execute(
+            """INSERT INTO notifications
+               (user_id, action, title, message, entity_type, entity_id, is_read, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?)""",
+            (user_id, action, title, message, entity_type, entity_id, now_iso()),
+        )
+
+    def list_notifications(self, actor: SessionInfo) -> dict[str, Any]:
+        rows = self.db.query_all(
+            """SELECT id, action, title, message, entity_type, entity_id, is_read, created_at, read_at
+               FROM notifications WHERE user_id=? ORDER BY created_at DESC, id DESC LIMIT 200""",
+            (actor.user_id,),
+        )
+        return {"items": rows}
+
+    def mark_notification_read(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
+        notification_id = int(data.get("notification_id", 0))
+        row = self.db.query_one(
+            "SELECT id FROM notifications WHERE id=? AND user_id=?",
+            (notification_id, actor.user_id),
+        )
+        if not row:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy thông báo")
+        self.db.execute(
+            "UPDATE notifications SET is_read=1, read_at=? WHERE id=?",
+            (now_iso(), notification_id),
+        )
+        return {"notification_id": notification_id, "is_read": True}
+
     def _check_lockout(self, username: str, ip_addr: str) -> None:
         key = (username.lower(), ip_addr)
         now = time.time()
@@ -452,7 +490,7 @@ class UserService:
     def assign_role(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         uid = int(data.get("user_id", 0))
         new_role = str(data.get("role", "")).strip().upper()
-        is_head = 1 if data.get("is_head_of_dept") else 0
+        is_head = 0
         if uid <= 0 or not new_role:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu user_id hoặc role")
 
@@ -484,7 +522,7 @@ class UserService:
             str(uid),
             f"{user['username']}: {user['role_code']} -> {new_role}",
         )
-        return {"user_id": uid, "role": new_role, "is_head_of_dept": bool(is_head)}
+        return {"user_id": uid, "role": new_role, "is_head_of_dept": False}
 
     def _ensure_another_active_admin(self, excluding_uid: int) -> None:
         row = self.db.query_one(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -17,13 +18,16 @@ EXPECTED_COLUMNS = ["STT", "Nội dung", "A", "B", "C", "D", "Đáp án đúng",
 def parse_bank_file(path: Path | str) -> dict[str, Any]:
     path = Path(path)
     suffix = path.suffix.lower()
-    if suffix == ".xlsx":
-        rows = _read_xlsx(path)
-    elif suffix == ".csv":
-        rows = _read_csv(path)
-    elif suffix == ".docx":
-        rows = _read_docx(path)
-    else:
+    try:
+        if suffix == ".xlsx":
+            rows = _read_xlsx(path)
+        elif suffix == ".csv":
+            rows = _read_csv(path)
+        elif suffix == ".docx":
+            rows = _read_docx(path)
+        else:
+            return {"valid": False, "errors": [{"row": 0, "message": "Định dạng file không được hỗ trợ"}], "questions": [], "stats": {}}
+    except (zipfile.BadZipFile, KeyError, OSError, ValueError):
         return {"valid": False, "errors": [{"row": 0, "message": "Định dạng file không được hỗ trợ"}], "questions": [], "stats": {}}
 
     questions: list[dict[str, Any]] = []

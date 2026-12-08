@@ -133,6 +133,12 @@ class Router:
         if action == ACTIONS.CHANGE_PASSWORD:
             assert sess is not None
             return self.user_service.change_password(sess, data, ctx.ip_addr)
+        if action == ACTIONS.NOTIFICATION_LIST:
+            assert sess is not None
+            return self.user_service.list_notifications(sess)
+        if action == ACTIONS.NOTIFICATION_READ:
+            assert sess is not None
+            return self.user_service.mark_notification_read(sess, data)
 
         if action == ACTIONS.USER_LIST:
             return self.user_service.list_users(data)
@@ -200,6 +206,15 @@ class Router:
         if action == ACTIONS.CREATE_EXAM_REQUEST:
             assert sess is not None
             return self.exam_workflow_service.create_request(sess, data, ctx.ip_addr)
+        if action == ACTIONS.LIST_MY_REQUESTS:
+            assert sess is not None
+            return self.exam_workflow_service.list_my_requests(sess)
+        if action == ACTIONS.RETURN_EXAM_REQUEST:
+            assert sess is not None
+            return self.exam_workflow_service.return_request(sess, data, ctx.ip_addr)
+        if action == ACTIONS.RESUBMIT_EXAM_REQUEST:
+            assert sess is not None
+            return self.exam_workflow_service.resubmit_request(sess, data, ctx.ip_addr)
         if action == ACTIONS.LIST_PENDING_EXAMS:
             assert sess is not None
             return self.exam_workflow_service.list_pending(sess, data)
@@ -218,6 +233,15 @@ class Router:
         if action == ACTIONS.PREVIEW_PAPER:
             assert sess is not None
             return self.exam_workflow_service.preview_paper(sess, data)
+        if action == ACTIONS.SUBMIT_PAPERS_FOR_APPROVAL:
+            assert sess is not None
+            return self.exam_workflow_service.submit_papers_for_approval(sess, data, ctx.ip_addr)
+        if action == ACTIONS.APPROVE_PAPERS:
+            assert sess is not None
+            return self.exam_workflow_service.approve_papers(sess, data, ctx.ip_addr)
+        if action == ACTIONS.RETURN_PAPERS:
+            assert sess is not None
+            return self.exam_workflow_service.return_papers(sess, data, ctx.ip_addr)
         if action == ACTIONS.SEND_TO_KHAOTHI:
             assert sess is not None
             return self.exam_workflow_service.send_to_khaothi(sess, data, ctx.ip_addr)
@@ -343,6 +367,9 @@ class Router:
         if action == ACTIONS.PUBLISH_RESULTS:
             assert sess is not None
             return self.grading_service.publish_results(sess, data, ctx.ip_addr)
+        if action == ACTIONS.APPROVE_RESULTS:
+            assert sess is not None
+            return self.grading_service.approve_results(sess, data, ctx.ip_addr)
         if action == ACTIONS.STATS_SCORE:
             return self.grading_service.stats_score(data)
         if action == ACTIONS.REVIEW_REQUEST:

@@ -14,6 +14,7 @@ from common.constants import (
     PAPER_DIFFICULTY_RATIOS,
     ROLE_DAO_TAO,
     ROLE_KHOA,
+    ROLE_TRUONG_KHOA,
     ROLE_KHAO_THI,
 )
 from common.protocol import ERR, ProtocolError
@@ -106,29 +107,61 @@ class ExamWorkflowService:
         title = str(data.get("title", "")).strip()
         subject_id = int(data.get("subject_id", 0))
         bank_file = str(data.get("bank_file", "")).strip()
+        semester = str(data.get("semester", "")).strip()
+        academic_year = str(data.get("academic_year", "")).strip()
+        expected_student_count = int(data.get("expected_student_count", 0))
+        expected_question_count = int(data.get("expected_question_count", DEFAULT_EXAM_QUESTIONS))
+        expected_paper_count = int(data.get("expected_paper_count", DEFAULT_PAPER_COUNT))
+        duration_minutes = int(data.get("duration_minutes", DEFAULT_EXAM_DURATION_MINUTES))
+        exam_type = str(data.get("exam_type", "TRAC_NGHIEM")).strip().upper()
+        suggested_exam_date = str(data.get("suggested_exam_date", "")).strip()
+        suggested_start_time = str(data.get("suggested_start_time", "")).strip()
+        notes = str(data.get("notes", "")).strip()
         if not title or subject_id <= 0:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu tiêu đề hoặc học phần")
+        if expected_student_count < 0 or expected_question_count <= 0 or not 4 <= expected_paper_count <= 6:
+            raise ProtocolError(ERR.INVALID_PARAM, "Số sinh viên/câu hỏi/mã đề không hợp lệ")
+        if duration_minutes <= 0:
+            raise ProtocolError(ERR.INVALID_PARAM, "Thời lượng thi không hợp lệ")
+        if exam_type not in ("TRAC_NGHIEM", "HON_HOP", "TU_LUAN"):
+            raise ProtocolError(ERR.INVALID_PARAM, "Hình thức thi không hợp lệ")
         if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
             raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
         now = now_iso()
         with self.db.transaction() as conn:
             cur = conn.execute(
                 """INSERT INTO exam_requests
-                (title, subject_id, bank_file, status, created_by, created_at, updated_at)
-                VALUES (?, ?, ?, 'NHAP', ?, ?, ?)""",
-                (title, subject_id, bank_file, actor.user_id, now, now),
+                (title, subject_id, bank_file, status, created_by, semester, academic_year,
+                 expected_student_count, expected_question_count, expected_paper_count,
+                 duration_minutes, exam_type, suggested_exam_date, suggested_start_time, notes,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, 'NHAP', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    title, subject_id, bank_file, actor.user_id, semester, academic_year,
+                    expected_student_count, expected_question_count, expected_paper_count,
+                    duration_minutes, exam_type, suggested_exam_date, suggested_start_time, notes,
+                    now, now,
+                ),
             )
             request_id = cur.lastrowid
-            conn.execute(
-                """INSERT INTO exam_request_bank_questions (request_id, question_id)
-                SELECT ?, id FROM question_bank WHERE subject_id = ?""",
-                (request_id, subject_id),
-            )
             conn.execute(
                 "UPDATE exam_requests SET status='CHO_PDT_DUYET', updated_at=? WHERE id=?",
                 (now, request_id),
             )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "CREATE_EXAM_REQUEST", "exam_request", str(request_id), title)
+        for recipient in self.db.query_all(
+            """SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
+               WHERE r.code=? AND u.is_active=1""",
+            (ROLE_DAO_TAO,),
+        ):
+            self.user_service.create_notification(
+                recipient["id"],
+                "CREATE_EXAM_REQUEST",
+                "Yêu cầu thi mới",
+                f"{actor.full_name} đã gửi yêu cầu: {title}",
+                "exam_request",
+                str(request_id),
+            )
         return {"id": request_id, "status": "CHO_PDT_DUYET", "title": title}
 
     def list_pending(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
@@ -147,6 +180,20 @@ class ExamWorkflowService:
                 f"SELECT r.*, s.code AS subject_code, s.name AS subject_name, u.full_name AS created_name FROM exam_requests r JOIN subjects s ON s.id=r.subject_id JOIN users u ON u.id=r.created_by WHERE r.status IN ({placeholders}) ORDER BY r.id DESC",
                 tuple(allowed),
             )
+        return {"items": rows}
+
+    def list_my_requests(self, actor: SessionInfo) -> dict[str, Any]:
+        if actor.role != "GIANG_VIEN":
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ giảng viên xem được yêu cầu cá nhân")
+        rows = self.db.query_all(
+            """SELECT r.*, s.code AS subject_code, s.name AS subject_name,
+                      u.full_name AS pdt_name
+               FROM exam_requests r
+               JOIN subjects s ON s.id=r.subject_id
+               LEFT JOIN users u ON u.id=r.pdt_by
+               WHERE r.created_by=? ORDER BY r.updated_at DESC, r.id DESC""",
+            (actor.user_id,),
+        )
         return {"items": rows}
 
     def approve(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
@@ -190,6 +237,62 @@ class ExamWorkflowService:
         self.db.execute("UPDATE exam_requests SET status='BI_TU_CHOI', reject_reason=?, updated_at=? WHERE id=?", (reason, now, request_id))
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "REJECT_EXAM", "exam_request", str(request_id), reason)
         return {"request_id": request_id, "status": "BI_TU_CHOI", "reason": reason}
+
+    def return_request(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        if actor.role != ROLE_DAO_TAO:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Phòng Đào tạo được trả yêu cầu")
+        request_id = int(data.get("request_id", 0))
+        reason = str(data.get("reason", "")).strip()
+        if not reason:
+            raise ProtocolError(ERR.INVALID_PARAM, "Phải nhập lý do trả lại")
+        row = self.db.query_one("SELECT * FROM exam_requests WHERE id=?", (request_id,))
+        if not row or row["status"] != "CHO_PDT_DUYET":
+            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu không chờ Phòng Đào tạo duyệt")
+        now = now_iso()
+        self.db.execute(
+            "UPDATE exam_requests SET status='NHAP', reject_reason=?, updated_at=? WHERE id=?",
+            (reason, now, request_id),
+        )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "RETURN_EXAM_REQUEST", "exam_request", str(request_id), reason)
+        self.user_service.create_notification(
+            row["created_by"],
+            "RETURN_EXAM_REQUEST",
+            "Yêu cầu thi được trả lại",
+            reason,
+            "exam_request",
+            str(request_id),
+        )
+        return {"request_id": request_id, "status": "NHAP", "reason": reason}
+
+    def resubmit_request(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        if actor.role != "GIANG_VIEN":
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ giảng viên được gửi lại yêu cầu")
+        request_id = int(data.get("request_id", 0))
+        row = self.db.query_one("SELECT * FROM exam_requests WHERE id=? AND created_by=?", (request_id, actor.user_id))
+        if not row:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu của bạn")
+        if row["status"] != "NHAP":
+            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu không ở trạng thái được chỉnh sửa")
+        now = now_iso()
+        self.db.execute(
+            "UPDATE exam_requests SET status='CHO_PDT_DUYET', reject_reason='', updated_at=? WHERE id=?",
+            (now, request_id),
+        )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "RESUBMIT_EXAM_REQUEST", "exam_request", str(request_id), "Giảng viên gửi lại")
+        for recipient in self.db.query_all(
+            """SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
+               WHERE r.code=? AND u.is_active=1""",
+            (ROLE_DAO_TAO,),
+        ):
+            self.user_service.create_notification(
+                recipient["id"],
+                "RESUBMIT_EXAM_REQUEST",
+                "Yêu cầu thi được gửi lại",
+                row["title"],
+                "exam_request",
+                str(request_id),
+            )
+        return {"request_id": request_id, "status": "CHO_PDT_DUYET"}
 
     def generate_papers(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         if actor.role != ROLE_KHOA:
@@ -240,7 +343,7 @@ class ExamWorkflowService:
             conn.execute("DELETE FROM exam_papers WHERE request_id = ?", (request_id,))
             for paper in papers:
                 cur = conn.execute(
-                    "INSERT INTO exam_papers (request_id, paper_no, seed, title, status, created_at) VALUES (?, ?, ?, ?, 'DA_TAO', ?)",
+                    "INSERT INTO exam_papers (request_id, paper_no, seed, title, status, created_at) VALUES (?, ?, ?, ?, 'PENDING_HEAD_APPROVAL', ?)",
                     (request_id, paper["paper_no"], paper["seed"], f"{row['title']} - Đề {paper['paper_no']}", now),
                 )
                 paper_id = cur.lastrowid
@@ -291,6 +394,102 @@ class ExamWorkflowService:
                 question["options"] = []
         return {"paper": paper, "questions": rows}
 
+    def submit_papers_for_approval(
+        self,
+        actor: SessionInfo,
+        data: dict[str, Any],
+        ip_addr: str,
+    ) -> dict[str, Any]:
+        if actor.role != ROLE_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Khoa được trình đề duyệt")
+        request_id = int(data.get("request_id", 0))
+        row = self.db.query_one("SELECT * FROM exam_requests WHERE id=?", (request_id,))
+        if not row:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu")
+        if row["status"] != "DA_TAO_DE":
+            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu chưa có đề sẵn sàng trình duyệt")
+        papers = self.db.query_all(
+            "SELECT id, status FROM exam_papers WHERE request_id=?",
+            (request_id,),
+        )
+        if not papers:
+            raise ProtocolError(ERR.INVALID_STATE, "Chưa có đề để trình duyệt")
+        invalid = [p for p in papers if p["status"] not in ("PENDING_HEAD_APPROVAL", "RETURNED_TO_FACULTY")]
+        if invalid:
+            raise ProtocolError(ERR.INVALID_STATE, "Có đề không ở trạng thái cho phép trình duyệt")
+        now = now_iso()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE exam_papers SET status='PENDING_HEAD_APPROVAL', return_reason='', approved_by=NULL, approved_at=NULL WHERE request_id=?",
+                (request_id,),
+            )
+            conn.execute(
+                "UPDATE exam_requests SET status='DA_TAO_DE', updated_at=? WHERE id=?",
+                (now, request_id),
+            )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SUBMIT_PAPERS_FOR_APPROVAL", "exam_request", str(request_id), f"Trình {len(papers)} đề")
+        return {"request_id": request_id, "status": "DA_TAO_DE", "paper_count": len(papers)}
+
+    def approve_papers(
+        self,
+        actor: SessionInfo,
+        data: dict[str, Any],
+        ip_addr: str,
+    ) -> dict[str, Any]:
+        if actor.role != ROLE_TRUONG_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa được duyệt đề")
+        request_id = int(data.get("request_id", 0))
+        comment = str(data.get("comment", "Đã duyệt")).strip()
+        row = self.db.query_one("SELECT * FROM exam_requests WHERE id=?", (request_id,))
+        if not row or row["status"] != "DA_TAO_DE":
+            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu không có đề chờ Trưởng Khoa duyệt")
+        papers = self.db.query_all(
+            "SELECT id FROM exam_papers WHERE request_id=? AND status='PENDING_HEAD_APPROVAL'",
+            (request_id,),
+        )
+        if not papers:
+            raise ProtocolError(ERR.INVALID_STATE, "Không có đề để duyệt")
+        now = now_iso()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE exam_papers SET status='APPROVED', approved_by=?, approved_at=?, return_reason='' WHERE request_id=?",
+                (actor.user_id, now, request_id),
+            )
+            conn.execute(
+                "UPDATE exam_requests SET status='DA_TAO_DE', reject_reason='', updated_at=? WHERE id=?",
+                (now, request_id),
+            )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "APPROVE_PAPERS", "exam_request", str(request_id), comment)
+        return {"request_id": request_id, "status": "DA_TAO_DE", "approved_papers": len(papers)}
+
+    def return_papers(
+        self,
+        actor: SessionInfo,
+        data: dict[str, Any],
+        ip_addr: str,
+    ) -> dict[str, Any]:
+        if actor.role != ROLE_TRUONG_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa được trả đề")
+        request_id = int(data.get("request_id", 0))
+        reason = str(data.get("reason", "")).strip()
+        if not reason:
+            raise ProtocolError(ERR.INVALID_PARAM, "Phải nhập lý do trả đề")
+        row = self.db.query_one("SELECT * FROM exam_requests WHERE id=?", (request_id,))
+        if not row or row["status"] != "DA_TAO_DE":
+            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu không có đề chờ Trưởng Khoa duyệt")
+        now = now_iso()
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE exam_papers SET status='RETURNED_TO_FACULTY', approved_by=NULL, approved_at=NULL, return_reason=? WHERE request_id=?",
+                (reason, request_id),
+            )
+            conn.execute(
+                "UPDATE exam_requests SET status='DA_TAO_DE', reject_reason=?, updated_at=? WHERE id=?",
+                (reason, now, request_id),
+            )
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "RETURN_PAPERS", "exam_request", str(request_id), reason)
+        return {"request_id": request_id, "status": "DA_TAO_DE", "reason": reason}
+
     def send_to_khaothi(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         if actor.role != ROLE_KHOA:
             raise ProtocolError(ERR.FORBIDDEN, "Chỉ Khoa được chuyển đề sang Khảo thí")
@@ -310,6 +509,9 @@ class ExamWorkflowService:
         )
         if not papers:
             raise ProtocolError(ERR.INVALID_STATE, "Không có đề hợp lệ để bàn giao")
+        not_approved = [paper for paper in papers if paper["status"] != "APPROVED"]
+        if not_approved:
+            raise ProtocolError(ERR.INVALID_STATE, "Tất cả đề phải được Trưởng Khoa duyệt trước khi bàn giao")
 
         now = now_iso()
         recipient = self.db.query_one(

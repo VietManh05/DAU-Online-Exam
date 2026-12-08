@@ -42,14 +42,13 @@ class AdminUsersFrame(ttk.Frame):
         ttk.Button(bar, text="Xóa TK", command=self._delete_selected).pack(side=tk.LEFT, padx=4)
         ttk.Button(bar, text="Nhập SV từ CSV/XLSX", command=self._import_students_file).pack(side=tk.RIGHT, padx=4)
 
-        cols = ("id", "username", "full_name", "role", "head", "active", "code", "class_dept", "email")
+        cols = ("id", "username", "full_name", "role", "active", "code", "class_dept", "email")
         self.tree = ttk.Treeview(self, columns=cols, show="headings")
         hdrs = {
             "id": ("ID", 45),
             "username": ("Tài khoản", 110),
             "full_name": ("Họ tên", 190),
             "role": ("Vai trò", 105),
-            "head": ("Trưởng BM", 80),
             "active": ("Hoạt động", 80),
             "code": ("Mã SV/GV", 110),
             "class_dept": ("Lớp / Bộ môn", 130),
@@ -89,7 +88,6 @@ class AdminUsersFrame(ttk.Frame):
                     u["username"],
                     u["full_name"],
                     u["role"],
-                    "✔" if u.get("is_head_of_dept") else "",
                     "Mở" if u.get("is_active") else "Khóa",
                     code,
                     cls,
@@ -130,7 +128,6 @@ class AdminUsersFrame(ttk.Frame):
         ttk.Combobox(dlg, textvariable=v_role, values=list(ALL_ROLES), state="readonly", width=27).grid(row=6, column=1, padx=8, pady=6)
 
         v_head = tk.BooleanVar(value=False)
-        ttk.Checkbutton(dlg, text="Trưởng Bộ môn / Khoa (duyệt đề)", variable=v_head).grid(row=7, column=1, sticky=tk.W, padx=8)
 
         def _submit() -> None:
             payload = {
@@ -139,7 +136,6 @@ class AdminUsersFrame(ttk.Frame):
                 "full_name": fields["full_name"].get().strip(),
                 "email": fields["email"].get().strip(),
                 "role": v_role.get(),
-                "is_head_of_dept": v_head.get(),
                 "student_code": fields["code"].get().strip(),
                 "lecturer_code": fields["code"].get().strip(),
                 "class_name": fields["class_dept"].get().strip(),
@@ -215,16 +211,14 @@ class AdminUsersFrame(ttk.Frame):
         dlg.grab_set()
 
         v_role = tk.StringVar(value=u["role"])
-        v_head = tk.BooleanVar(value=bool(u.get("is_head_of_dept", 0)))
         tk.Label(dlg, text="Vai trò mới:").pack(anchor=tk.W, padx=14, pady=(12, 4))
         ttk.Combobox(dlg, textvariable=v_role, values=list(ALL_ROLES), state="readonly", width=26).pack(padx=14, anchor=tk.W)
-        ttk.Checkbutton(dlg, text="Trưởng Bộ môn / Khoa", variable=v_head).pack(anchor=tk.W, padx=14, pady=8)
 
         def _ok() -> None:
             run_async(
                 dlg,
                 lambda: self.client.request(ACTIONS.ROLE_ASSIGN, {
-                    "user_id": u["id"], "role": v_role.get(), "is_head_of_dept": v_head.get()
+                    "user_id": u["id"], "role": v_role.get(), "is_head_of_dept": False
                 }),
                 lambda _: (dlg.destroy(), self.refresh()),
                 lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
@@ -305,6 +299,7 @@ class TrainingOrganizationFrame(ttk.Frame):
         p_bar.pack(fill=tk.X, padx=6)
         ttk.Button(p_bar, text="Tải lại", command=self.refresh_all).pack(side=tk.LEFT, padx=2)
         ttk.Button(p_bar, text="Duyệt yêu cầu kỳ thi", command=self._approve_exam_request).pack(side=tk.LEFT, padx=4)
+        ttk.Button(p_bar, text="Trả lại yêu cầu", command=self._return_exam_request).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="Từ chối yêu cầu kỳ thi", command=self._reject_exam_request).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="+ Lập kế hoạch thi", command=self._create_plan_dialog).pack(side=tk.LEFT, padx=4)
         ttk.Button(p_bar, text="+ Xếp phòng & Tạo ca", command=self._assign_room_dialog).pack(side=tk.LEFT, padx=4)
@@ -364,6 +359,19 @@ class TrainingOrganizationFrame(ttk.Frame):
             )
 
         ttk.Button(dlg, text="Thực hiện", command=_submit).grid(row=1, column=1, sticky=tk.E, padx=10, pady=12)
+
+    def _return_exam_request(self) -> None:
+        def _return(request_id: int) -> dict[str, Any]:
+            reason = simpledialog.askstring("Trả lại yêu cầu", "Lý do trả để giảng viên chỉnh sửa:", parent=self)
+            if not reason:
+                raise ValueError("Phải nhập lý do trả lại")
+            return self.client.request(ACTIONS.RETURN_EXAM_REQUEST, {"request_id": request_id, "reason": reason})
+
+        self._pick_pending_request(
+            "CHO_PDT_DUYET",
+            "Trả lại yêu cầu kỳ thi",
+            _return,
+        )
 
     def _approve_exam_request(self) -> None:
         self._pick_pending_request(
@@ -588,6 +596,7 @@ class ExamOfficeFrame(ttk.Frame):
         b2.pack(fill=tk.X, padx=6)
         ttk.Button(b2, text="Gán mã đề cho thí sinh", command=self._assign_codes).pack(side=tk.LEFT, padx=4)
         ttk.Button(b2, text="Khóa cấu hình trước giờ thi", command=self._lock_session).pack(side=tk.LEFT, padx=4)
+        ttk.Button(b2, text="Duyệt kết quả ca thi", command=self._approve_results).pack(side=tk.LEFT, padx=4)
         ttk.Button(b2, text="Công bố điểm ca thi", command=lambda: self._publish(True)).pack(side=tk.LEFT, padx=4)
         ttk.Button(b2, text="Ẩn điểm", command=lambda: self._publish(False)).pack(side=tk.LEFT, padx=4)
 
@@ -663,6 +672,19 @@ class ExamOfficeFrame(ttk.Frame):
             self,
             lambda: self.client.request(ACTIONS.LOCK_SESSION_CONFIG, {"exam_session_id": sid}),
             lambda _: (messagebox.showinfo("Thành công", "Đã khóa cấu hình ca thi"), self.refresh()),
+        )
+
+    def _approve_results(self) -> None:
+        sel = self.tree_sess.selection()
+        if not sel:
+            messagebox.showwarning("Chú ý", "Chọn ca thi để duyệt kết quả")
+            return
+        sid = int(sel[0])
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.APPROVE_RESULTS, {"exam_session_id": sid}),
+            lambda _: (messagebox.showinfo("Thành công", "Đã duyệt kết quả ca thi"), self.refresh()),
+            lambda e: messagebox.showerror("Lỗi", format_err(e)),
         )
 
     def _publish(self, pub: bool) -> None:

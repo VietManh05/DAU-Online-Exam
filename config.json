@@ -10,5 +10,7 @@
     "kho": 20
   },
   "max_overlap": 0.40,
-  "late_entry_minutes": 10
+  "late_entry_minutes": 10,
+  "early_open_minutes": 15,
+  "late_open_minutes": 120
 }

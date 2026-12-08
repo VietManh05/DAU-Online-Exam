@@ -43,6 +43,16 @@ class SchedulingSecurityService:
         scheduled_at = str(data.get("scheduled_at", "")).strip() or now_iso()
         duration = int(data.get("duration_minutes", 60))
         expected = int(data.get("expected_candidates", 30))
+        request_id = data.get("request_id")
+        if request_id is not None:
+            request_id = int(request_id)
+            request = self.db.query_one("SELECT id, subject_id, status FROM exam_requests WHERE id=?", (request_id,))
+            if not request:
+                raise ProtocolError(ERR.INVALID_PARAM, "Yêu cầu thi không tồn tại")
+            if request["subject_id"] != subject_id:
+                raise ProtocolError(ERR.INVALID_PARAM, "Yêu cầu thi không thuộc học phần đã chọn")
+            if request["status"] not in ("DA_XEP_LICH", "DA_TAO_DE"):
+                raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu thi chưa ở trạng thái cho phép xếp lịch")
 
         if not name or subject_id <= 0 or duration <= 0:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu tên kế hoạch, học phần hoặc thời lượng")
@@ -67,10 +77,10 @@ class SchedulingSecurityService:
 
         pid = self.db.execute(
             """
-            INSERT INTO exam_plans (name, subject_id, exam_id, scheduled_at, duration_minutes, expected_candidates, status, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?)
+            INSERT INTO exam_plans (name, subject_id, exam_id, request_id, scheduled_at, duration_minutes, expected_candidates, status, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?)
             """,
-            (name, subject_id, exam_id, scheduled_norm, duration, expected, actor.user_id, now_iso()),
+            (name, subject_id, exam_id, request_id, scheduled_norm, duration, expected, actor.user_id, now_iso()),
         )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "PLAN_CREATE", "plan", str(pid), name)
         return {"id": pid, "name": name, "scheduled_at": scheduled_norm, "duration_minutes": duration}
@@ -102,6 +112,24 @@ class SchedulingSecurityService:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy kế hoạch thi")
         if not room_name or capacity <= 0:
             raise ProtocolError(ERR.INVALID_PARAM, "Tên phòng hoặc sức chứa không hợp lệ")
+
+        target_start = parse_iso(plan["scheduled_at"])
+        target_end = target_start + timedelta(minutes=plan["duration_minutes"])
+        occupied = self.db.query_all(
+            """
+            SELECT es.id, es.session_name, p.scheduled_at, p.duration_minutes
+            FROM exam_rooms er
+            JOIN exam_sessions es ON es.room_id = er.id
+            JOIN exam_plans p ON p.id = es.plan_id
+            WHERE er.room_name = ? AND es.status IN ('PENDING', 'OPEN')
+            """,
+            (room_name,),
+        )
+        for session in occupied:
+            other_start = parse_iso(session["scheduled_at"])
+            other_end = other_start + timedelta(minutes=session["duration_minutes"])
+            if target_start < other_end and other_start < target_end:
+                raise ProtocolError(ERR.SCHEDULE_CONFLICT, f"Phòng '{room_name}' đã có ca '{session['session_name']}' trùng giờ")
 
         if proctor_id is not None:
             proctor_id = int(proctor_id)
@@ -188,6 +216,26 @@ class SchedulingSecurityService:
         )
         if not p_user or p_user["role_code"] != ROLE_GIAM_THI:
             raise ProtocolError(ERR.INVALID_PARAM, "Tài khoản không phải Giám thị")
+        target = self.db.query_one(
+            "SELECT p.scheduled_at, p.duration_minutes FROM exam_sessions es JOIN exam_plans p ON p.id=es.plan_id WHERE es.id=?",
+            (session_id,),
+        )
+        target_start = parse_iso(target["scheduled_at"])
+        target_end = target_start + timedelta(minutes=target["duration_minutes"])
+        conflicts = self.db.query_all(
+            """
+            SELECT es.id, es.session_name, p.scheduled_at, p.duration_minutes
+            FROM exam_sessions es
+            JOIN exam_plans p ON p.id=es.plan_id
+            WHERE es.proctor_id=? AND es.id != ? AND es.status IN ('PENDING','OPEN')
+            """,
+            (proctor_id, session_id),
+        )
+        for session in conflicts:
+            other_start = parse_iso(session["scheduled_at"])
+            other_end = other_start + timedelta(minutes=session["duration_minutes"])
+            if target_start < other_end and other_start < target_end:
+                raise ProtocolError(ERR.SCHEDULE_CONFLICT, f"Giám thị đã có ca '{session['session_name']}' trùng giờ")
         self.db.execute("UPDATE exam_sessions SET proctor_id = ? WHERE id = ?", (proctor_id, session_id))
         self.user_service.write_audit(
             actor.user_id, actor.username, ip_addr, "PROCTOR_ASSIGN", "session", str(session_id),

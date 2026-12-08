@@ -12,6 +12,7 @@ from server.services.user_service import UserService
 from server.session_middleware import SessionInfo, SessionManager
 
 
+
 def _session(db: DatabaseManager, username: str) -> SessionInfo:
     row = db.query_one(
         "SELECT u.id,u.username,u.full_name,r.code role_code,u.is_head_of_dept FROM users u JOIN roles r ON r.id=u.role_id WHERE u.username=?",
@@ -29,10 +30,38 @@ def test_exam_request_workflow_generates_five_papers(tmp_path: Path) -> None:
     gv = _session(db, "gv01")
     dao = _session(db, "daotao01")
     khoa = _session(db, "khoa01")
+    truong_khoa = _session(db, "truongkhoa01")
     subject = db.query_one("SELECT id FROM subjects WHERE code='LTM'")
 
-    created = svc.create_request(gv, {"title": "Thi LTM cuối kỳ", "subject_id": subject["id"]}, "127.0.0.1")
+    created = svc.create_request(gv, {
+        "title": "Thi LTM cuối kỳ",
+        "subject_id": subject["id"],
+        "semester": "2",
+        "academic_year": "2025-2026",
+        "expected_student_count": 50,
+        "expected_question_count": 30,
+        "expected_paper_count": 5,
+        "duration_minutes": 45,
+        "exam_type": "TRAC_NGHIEM",
+        "suggested_exam_date": "2026-06-15",
+        "suggested_start_time": "08:00",
+        "notes": "Thi cuối kỳ",
+    }, "127.0.0.1")
     assert created["status"] == "CHO_PDT_DUYET"
+    mine = svc.list_my_requests(gv)
+    assert len(mine["items"]) == 1
+    assert mine["items"][0]["academic_year"] == "2025-2026"
+
+    bank_path = tmp_path / "workflow-bank.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["STT", "Nội dung", "A", "B", "C", "D", "Đáp án đúng", "Mức độ"])
+    for i in range(1, 31):
+        diff = "Dễ" if i <= 15 else ("TB" if i <= 24 else "Khó")
+        ws.append([i, f"Câu yêu cầu {i}", "A", "B", "C", "D", "A", diff])
+    wb.save(bank_path)
+    imported = svc.import_bank(gv, bank_path, "127.0.0.1", subject["id"], created["id"])
+    assert imported["imported"] == 30
 
     pdt_result = svc.approve(dao, {"request_id": created["id"]}, "127.0.0.1")
     assert pdt_result["status"] == "DA_DUYET"
@@ -47,6 +76,15 @@ def test_exam_request_workflow_generates_five_papers(tmp_path: Path) -> None:
 
     regenerated = svc.generate_papers(khoa, {"request_id": created["id"], "so_cau": 30, "so_de": 5}, "127.0.0.1")
     assert len(regenerated["papers"]) == 5
+
+    with pytest.raises(ProtocolError) as pending:
+        svc.send_to_khaothi(khoa, {"request_id": created["id"]}, "127.0.0.1")
+    assert pending.value.code == ERR.INVALID_STATE
+
+    submitted = svc.submit_papers_for_approval(khoa, {"request_id": created["id"]}, "127.0.0.1")
+    assert submitted["paper_count"] == 5
+    approved = svc.approve_papers(truong_khoa, {"request_id": created["id"], "comment": "Đạt yêu cầu"}, "127.0.0.1")
+    assert approved["approved_papers"] == 5
 
     sent = svc.send_to_khaothi(khoa, {"request_id": created["id"]}, "127.0.0.1")
     assert sent["status"] == "DA_XEP_LICH"
@@ -83,6 +121,27 @@ def test_send_to_khaothi_rejects_request_without_generated_papers(tmp_path: Path
     with pytest.raises(ProtocolError) as exc:
         svc.send_to_khaothi(khoa, {"request_id": created["id"]}, "127.0.0.1")
     assert exc.value.code == ERR.INVALID_STATE
+    db.close_all()
+
+
+def test_return_and_resubmit_request(tmp_path: Path) -> None:
+    db = DatabaseManager(tmp_path / "return.db")
+    seed_database(db)
+    users = UserService(db, SessionManager())
+    svc = ExamWorkflowService(db, users)
+    gv = _session(db, "gv01")
+    dao = _session(db, "daotao01")
+    subject = db.query_one("SELECT id FROM subjects WHERE code='LTM'")
+
+    created = svc.create_request(gv, {"title": "Yêu cầu trả lại", "subject_id": subject["id"]}, "127.0.0.1")
+    returned = svc.return_request(dao, {"request_id": created["id"], "reason": "Thiếu thông tin lớp"}, "127.0.0.1")
+    assert returned["status"] == "NHAP"
+
+    mine = svc.list_my_requests(gv)
+    assert mine["items"][0]["reject_reason"] == "Thiếu thông tin lớp"
+
+    resubmitted = svc.resubmit_request(gv, {"request_id": created["id"]}, "127.0.0.1")
+    assert resubmitted["status"] == "CHO_PDT_DUYET"
     db.close_all()
 
 

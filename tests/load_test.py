@@ -12,7 +12,7 @@ from pathlib import Path
 
 from datetime import timedelta
 
-from common.constants import ROLE_SINH_VIEN
+from common.constants import ROLE_GIAM_THI, ROLE_SINH_VIEN
 from common.protocol import ACTIONS
 from common.utils import now_iso, now_utc
 from server.db_manager import DatabaseManager
@@ -33,6 +33,15 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
         now = now_iso()
         pw_hash = hash_password("123456")
         sv_role_id = db.query_one("SELECT id FROM roles WHERE code = ?", (ROLE_SINH_VIEN,))["id"]
+        gt_role_id = db.query_one("SELECT id FROM roles WHERE code = ?", (ROLE_GIAM_THI,))["id"]
+        db.execute(
+            """
+            INSERT OR IGNORE INTO users
+                (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+            """,
+            ("gt02", pw_hash, "Giám thị Tải", "gt02@dau.edu.vn", gt_role_id, now, now),
+        )
         with db.transaction() as conn:
             for i in range(31, num_clients + 1):
                 uname = f"sv{i:03d}"
@@ -60,23 +69,28 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
             admin_c.login("gv01", "123456")
             ex = admin_c.request(ACTIONS.EXAM_CREATE, {"subject_id": 1, "title": "Đề Load Test 50 câu", "total_questions": 50, "duration_minutes": 60})
             admin_c.request(ACTIONS.EXAM_SUBMIT_REVIEW, {"exam_id": ex["id"]})
+            admin_c.logout()
+            admin_c.login("truongkhoa01", "123456")
             admin_c.request(ACTIONS.EXAM_APPROVE, {"exam_id": ex["id"], "note": "OK"})
             admin_c.logout()
 
             admin_c.login("khaothi01", "123456")
             admin_c.request(ACTIONS.HANDOVER_CONFIRM, {"exam_id": ex["id"]})
             admin_c.request(ACTIONS.GENERATE_CODES, {"exam_id": ex["id"], "count": 4})
-            future_iso = (now_utc() + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            future_iso = (now_utc() - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
             plan = admin_c.request(ACTIONS.PLAN_CREATE, {"name": "Load Test Plan", "subject_id": 1, "exam_id": ex["id"], "scheduled_at": future_iso, "duration_minutes": 60, "expected_candidates": num_clients})
             rm = admin_c.request(ACTIONS.ROOM_ASSIGN, {"plan_id": plan["id"], "room_name": "PM-LOAD", "session_name": "Ca Load Test", "capacity": num_clients + 10})
             sid = rm["session_id"]
-            gt_row = db.query_one("SELECT id FROM users WHERE username = 'gt01'")
+            gt_row = db.query_one("SELECT id FROM users WHERE username = 'gt02'")
             admin_c.request(ACTIONS.PROCTOR_ASSIGN, {"exam_session_id": sid, "proctor_id": gt_row["id"]})
+            db.execute(
+                "DELETE FROM exam_registrations WHERE exam_session_id = 1 AND student_id IN (SELECT id FROM users WHERE username LIKE 'sv%')"
+            )
             admin_c.request(ACTIONS.CANDIDATE_IMPORT, {"exam_session_id": sid, "usernames": [f"sv{i:03d}" for i in range(1, num_clients + 1)]})
             admin_c.request(ACTIONS.ASSIGN_EXAM_CODES, {"exam_session_id": sid})
             admin_c.logout()
 
-            admin_c.login("gt01", "123456")
+            admin_c.login("gt02", "123456")
             admin_c.request(ACTIONS.SESSION_OPEN, {"exam_session_id": sid})
             admin_c.disconnect()
 

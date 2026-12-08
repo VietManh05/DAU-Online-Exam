@@ -43,4 +43,4 @@
 - Kiểm tra giao thức web:
   `python tests/check_no_web.py` -> PASS
 - Kiểm thử:
-  `python -m pytest -q` -> `20 passed`
+  `python -m pytest -q` -> `22 passed`

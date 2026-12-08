@@ -175,6 +175,19 @@ class GradingArchiveService:
         sess = self.db.query_one("SELECT id FROM exam_sessions WHERE id = ?", (session_id,))
         if not sess:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        if publish:
+            total = self.db.query_one(
+                "SELECT COUNT(*) AS c FROM results WHERE exam_session_id=?",
+                (session_id,),
+            )["c"]
+            pending = self.db.query_one(
+                "SELECT COUNT(*) AS c FROM results WHERE exam_session_id=? AND approval_status!='APPROVED'",
+                (session_id,),
+            )["c"]
+            if total == 0:
+                raise ProtocolError(ERR.INVALID_STATE, "Ca thi chưa có kết quả để công bố")
+            if pending:
+                raise ProtocolError(ERR.INVALID_STATE, "Còn kết quả chưa được duyệt")
 
         with self.db.transaction() as conn:
             conn.execute("UPDATE exam_sessions SET results_published = ? WHERE id = ?", (publish, session_id))
@@ -185,6 +198,26 @@ class GradingArchiveService:
             f"publish={bool(publish)}",
         )
         return {"exam_session_id": session_id, "published": bool(publish)}
+
+    def approve_results(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        """Khảo thí duyệt toàn bộ kết quả ca thi trước công bố."""
+        session_id = int(data.get("exam_session_id", 0))
+        sess = self.db.query_one("SELECT id FROM exam_sessions WHERE id=?", (session_id,))
+        if not sess:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        now = now_iso()
+        with self.db.transaction() as conn:
+            conn.execute(
+                """UPDATE results
+                   SET approval_status='APPROVED', approved_by=?, approved_at=?
+                   WHERE exam_session_id=? AND approval_status!='APPROVED'""",
+                (actor.user_id, now, session_id),
+            )
+        self.user_service.write_audit(
+            actor.user_id, actor.username, ip_addr, "APPROVE_RESULTS", "session", str(session_id),
+            "Duyệt kết quả để công bố",
+        )
+        return {"exam_session_id": session_id, "approved": True}
 
     def stats_score(self, data: dict[str, Any]) -> dict[str, Any]:
         """Thống kê điểm ca thi: dự thi, vắng, TB, cao/thấp nhất, phổ điểm."""

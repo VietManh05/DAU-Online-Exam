@@ -14,6 +14,7 @@ from common.constants import (
     ROLE_GIAM_THI,
     ROLE_GIANG_VIEN,
     ROLE_KHOA,
+    ROLE_TRUONG_KHOA,
     ROLE_KHAO_THI,
     ROLE_SINH_VIEN,
 )
@@ -71,6 +72,19 @@ class ClientMainApp:
 
         self.user_bar = tk.Frame(self.header, bg="#0F2942")
         self.user_bar.pack(side=tk.RIGHT)
+        self.btn_notifications = tk.Button(
+            self.user_bar,
+            text="Thông báo",
+            command=self._open_notifications,
+            bg="#334155",
+            fg="white",
+            font=("Segoe UI", 9),
+            relief=tk.FLAT,
+            padx=8,
+            pady=3,
+        )
+        self.btn_notifications.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_notifications.pack_forget()
         self.lbl_user = tk.Label(self.user_bar, text="Chưa đăng nhập", font=("Segoe UI", 10, "bold"), fg="#93C5FD", bg="#0F2942")
         self.lbl_user.pack(side=tk.LEFT, padx=(0, 12))
 
@@ -118,6 +132,7 @@ class ClientMainApp:
         self._clear_main()
         self.btn_chpw.pack_forget()
         self.btn_logout.pack_forget()
+        self.btn_notifications.pack_forget()
         self.lbl_user.configure(text="Chưa đăng nhập")
 
         cfg = load_client_config()
@@ -273,10 +288,11 @@ class ClientMainApp:
         self._clear_main()
         user = self.client.user or {}
         role = user.get("role", "")
-        head_tag = " [Trưởng BM]" if user.get("is_head_of_dept") else ""
+        head_tag = ""
         self.lbl_user.configure(text=f"{user.get('full_name')} ({user.get('username')} · {role}{head_tag})")
         self.btn_chpw.pack(side=tk.LEFT, padx=6)
         self.btn_logout.pack(side=tk.LEFT)
+        self.btn_notifications.pack(side=tk.LEFT, padx=(0, 6))
         self._update_status_bar()
 
         nb = ttk.Notebook(self.main_area)
@@ -292,6 +308,9 @@ class ClientMainApp:
         elif role == ROLE_KHOA:
             nb.add(ExamBuilderFrame(nb, self.client), text="Khoa - Tạo đề & Chuyển Khảo thí")
             nb.add(ReportAuditFrame(nb, self.client), text="Báo cáo & Audit")
+        elif role == ROLE_TRUONG_KHOA:
+            nb.add(ExamBuilderFrame(nb, self.client), text="Trưởng Khoa - Duyệt đề")
+            nb.add(ReportAuditFrame(nb, self.client), text="Audit phê duyệt")
         elif role == ROLE_KHAO_THI:
             nb.add(ExamOfficeFrame(nb, self.client), text="Bàn giao đề, Mã đề & Công bố")
             nb.add(StaffResultFrame(nb, self.client), text="Thống kê điểm & Phúc khảo")
@@ -309,6 +328,64 @@ class ClientMainApp:
             nb.add(StudentResultFrame(nb, self.client), text="Kết quả & Phúc khảo")
         else:
             tk.Label(nb, text=f"Vai trò chưa hỗ trợ: {role}").pack(pady=40)
+
+    def _open_notifications(self) -> None:
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Thông báo")
+        dlg.geometry("620x420")
+        dlg.grab_set()
+        tree = ttk.Treeview(dlg, columns=("id", "title", "message", "time", "read"), show="headings")
+        for column, label, width in (
+            ("id", "ID", 45),
+            ("title", "Tiêu đề", 180),
+            ("message", "Nội dung", 250),
+            ("time", "Thời gian", 120),
+            ("read", "Trạng thái", 80),
+        ):
+            tree.heading(column, text=label)
+            tree.column(column, width=width)
+        tree.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+        def load() -> None:
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.NOTIFICATION_LIST, {}),
+                lambda r: render(r.get("items", [])),
+            )
+
+        def render(items: list[dict[str, Any]]) -> None:
+            for item in tree.get_children():
+                tree.delete(item)
+            for item in items:
+                tree.insert(
+                    "",
+                    tk.END,
+                    iid=str(item["id"]),
+                    values=(
+                        item["id"],
+                        item["title"],
+                        item.get("message", ""),
+                        item["created_at"],
+                        "Đã đọc" if item["is_read"] else "Chưa đọc",
+                    ),
+                )
+
+        def mark_read() -> None:
+            selection = tree.selection()
+            if not selection:
+                return
+            notification_id = int(selection[0])
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.NOTIFICATION_READ, {"notification_id": notification_id}),
+                lambda _: load(),
+            )
+
+        actions = tk.Frame(dlg)
+        actions.pack(fill=tk.X, padx=8, pady=6)
+        ttk.Button(actions, text="Làm mới", command=load).pack(side=tk.LEFT, padx=4)
+        ttk.Button(actions, text="Đánh dấu đã đọc", command=mark_read).pack(side=tk.LEFT, padx=4)
+        load()
 
     def _change_password(self) -> None:
         old_pw = simpledialog.askstring("Đổi mật khẩu", "Mật khẩu hiện tại:", show="*", parent=self.root)

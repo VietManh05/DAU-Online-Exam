@@ -15,7 +15,7 @@ from common.constants import BACKUPS_DIR, DB_PATH, MAX_BACKUP_KEEP
 logger = logging.getLogger("dau.server.db")
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 5
 
 
 class DatabaseManager:
@@ -78,7 +78,59 @@ class DatabaseManager:
         if from_version == 0:
             # Phiên bản 1 được tạo trực tiếp bởi schema.sql
             return
-        # Các phiên bản > 1 trong tương lai sẽ dùng ALTER TABLE tại đây
+        if conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='exam_papers'"
+        ).fetchone()[0]:
+            paper_columns = {row[1] for row in conn.execute("PRAGMA table_info(exam_papers)").fetchall()}
+            for column, ddl in (
+                ("approved_by", "ALTER TABLE exam_papers ADD COLUMN approved_by INTEGER REFERENCES users(id)"),
+                ("approved_at", "ALTER TABLE exam_papers ADD COLUMN approved_at TEXT"),
+                ("return_reason", "ALTER TABLE exam_papers ADD COLUMN return_reason TEXT DEFAULT ''"),
+            ):
+                if column not in paper_columns:
+                    conn.execute(ddl)
+        if conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='exam_sessions'"
+        ).fetchone()[0]:
+            session_columns = {row[1] for row in conn.execute("PRAGMA table_info(exam_sessions)").fetchall()}
+            if "opened_at" not in session_columns:
+                conn.execute("ALTER TABLE exam_sessions ADD COLUMN opened_at TEXT")
+        if conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='exam_plans'"
+        ).fetchone()[0]:
+            plan_columns = {row[1] for row in conn.execute("PRAGMA table_info(exam_plans)").fetchall()}
+            if "request_id" not in plan_columns:
+                conn.execute("ALTER TABLE exam_plans ADD COLUMN request_id INTEGER REFERENCES exam_requests(id)")
+        if conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='exam_requests'"
+        ).fetchone()[0]:
+            request_columns = {row[1] for row in conn.execute("PRAGMA table_info(exam_requests)").fetchall()}
+            request_migrations = (
+                ("semester", "ALTER TABLE exam_requests ADD COLUMN semester TEXT DEFAULT ''"),
+                ("academic_year", "ALTER TABLE exam_requests ADD COLUMN academic_year TEXT DEFAULT ''"),
+                ("expected_student_count", "ALTER TABLE exam_requests ADD COLUMN expected_student_count INTEGER NOT NULL DEFAULT 0"),
+                ("expected_question_count", "ALTER TABLE exam_requests ADD COLUMN expected_question_count INTEGER NOT NULL DEFAULT 30"),
+                ("expected_paper_count", "ALTER TABLE exam_requests ADD COLUMN expected_paper_count INTEGER NOT NULL DEFAULT 5"),
+                ("duration_minutes", "ALTER TABLE exam_requests ADD COLUMN duration_minutes INTEGER NOT NULL DEFAULT 45"),
+                ("exam_type", "ALTER TABLE exam_requests ADD COLUMN exam_type TEXT DEFAULT 'TRAC_NGHIEM'"),
+                ("suggested_exam_date", "ALTER TABLE exam_requests ADD COLUMN suggested_exam_date TEXT DEFAULT ''"),
+                ("suggested_start_time", "ALTER TABLE exam_requests ADD COLUMN suggested_start_time TEXT DEFAULT ''"),
+                ("notes", "ALTER TABLE exam_requests ADD COLUMN notes TEXT DEFAULT ''"),
+            )
+            for column, ddl in request_migrations:
+                if column not in request_columns:
+                    conn.execute(ddl)
+        if conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='results'"
+        ).fetchone()[0]:
+            result_columns = {row[1] for row in conn.execute("PRAGMA table_info(results)").fetchall()}
+            for column, ddl in (
+                ("approval_status", "ALTER TABLE results ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'PENDING'"),
+                ("approved_by", "ALTER TABLE results ADD COLUMN approved_by INTEGER REFERENCES users(id)"),
+                ("approved_at", "ALTER TABLE results ADD COLUMN approved_at TEXT"),
+            ):
+                if column not in result_columns:
+                    conn.execute(ddl)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

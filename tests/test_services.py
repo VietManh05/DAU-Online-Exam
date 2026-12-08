@@ -179,6 +179,7 @@ def test_exam_lifecycle_codes_handover_conflict_and_archive(tmp_path: Path) -> N
     grad = GradingArchiveService(db, user_svc)
 
     gv01 = _make_actor(db, "gv01")
+    truong_khoa = _make_actor(db, "truongkhoa01")
     kt01 = _make_actor(db, "khaothi01")
 
     # 1. Tạo câu hỏi có đáp án "Cả A và B đều đúng" để kiểm tra không đảo đáp án
@@ -199,7 +200,7 @@ def test_exam_lifecycle_codes_handover_conflict_and_archive(tmp_path: Path) -> N
     # 2. Vòng đời đề: DRAFT -> PENDING_REVIEW -> APPROVED -> LOCKED (handover)
     ex = subj_exam.create_exam(gv01, {"subject_id": 1, "title": "Đề quy trình", "total_questions": 20, "duration_minutes": 30}, "127.0.0.1")
     subj_exam.submit_review(gv01, {"exam_id": ex["id"]}, "127.0.0.1")
-    subj_exam.approve_exam(gv01, {"exam_id": ex["id"], "note": "Chuẩn"}, "127.0.0.1")
+    subj_exam.approve_exam(truong_khoa, {"exam_id": ex["id"], "note": "Chuẩn"}, "127.0.0.1")
     sched.handover_confirm(kt01, {"exam_id": ex["id"]}, "127.0.0.1")
 
     with pytest.raises(ProtocolError) as e_locked:

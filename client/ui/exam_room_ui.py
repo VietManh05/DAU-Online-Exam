@@ -91,12 +91,78 @@ class StudentExamPortal(ttk.Frame):
                 ),
             )
 
+    def _open_waiting_room(self, session_id: int) -> None:
+        dlg = tk.Toplevel(self)
+        dlg.title("Phòng chờ kỳ thi")
+        dlg.geometry("520x230")
+        dlg.grab_set()
+        tk.Label(
+            dlg,
+            text="Bạn đang ở phòng chờ.\nChưa thể tải đề hoặc bắt đầu khi Giám thị chưa mở ca.",
+            font=("Segoe UI", 12),
+            justify=tk.CENTER,
+        ).pack(pady=24)
+        lbl = tk.Label(dlg, text="Đang chờ Giám thị mở ca...", font=("Segoe UI", 11, "bold"), fg="#2563EB")
+        lbl.pack(pady=8)
+        ttk.Button(dlg, text="Thoát phòng chờ", command=dlg.destroy).pack(pady=12)
+
+        def poll() -> None:
+            if not dlg.winfo_exists():
+                return
+            try:
+                waiting = self.client.request(ACTIONS.JOIN_WAITING_ROOM, {"exam_session_id": session_id})
+            except Exception:
+                dlg.after(2000, poll)
+                return
+            if waiting.get("status") == "OPEN":
+                lbl.configure(text="Giám thị đã mở ca. Đang vào bài thi...", fg="#15803D")
+                dlg.after(300, dlg.destroy)
+                self.after(350, self._enter_selected_exam_after_waiting)
+                return
+            lbl.configure(text="Đang chờ Giám thị mở ca...")
+            dlg.after(2000, poll)
+
+        def stop_on_close() -> None:
+            dlg.destroy()
+
+        dlg.protocol("WM_DELETE_WINDOW", stop_on_close)
+        poll()
+
+    def _enter_selected_exam_after_waiting(self) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        session_id = int(sel[0])
+
+        def _join_and_fetch() -> tuple[dict[str, Any], dict[str, Any]]:
+            join_res = self.client.request(ACTIONS.JOIN_EXAM, {"exam_session_id": session_id})
+            paper_res = self.client.request(ACTIONS.GET_EXAM_PAPER, {"exam_session_id": session_id})
+            return join_res, paper_res
+
+        def _on_ready(pair: tuple[dict[str, Any], dict[str, Any]]) -> None:
+            join_res, paper_res = pair
+            self._portal_frame.pack_forget()
+            self._active_room = _ExamRoomView(
+                self,
+                self.client,
+                join_res,
+                paper_res,
+                on_exit=self._exit_exam_room,
+            )
+            self._active_room.pack(fill=tk.BOTH, expand=True)
+
+        run_async(self, _join_and_fetch, _on_ready)
+
     def _enter_selected_exam(self) -> None:
         sel = self.tree.selection()
         if not sel:
             messagebox.showwarning("Chú ý", "Vui lòng chọn một ca thi")
             return
         session_id = int(sel[0])
+        row = next((item for item in self._exams if item["exam_session_id"] == session_id), None)
+        if row and row.get("session_status") in ("PENDING", "WAITING"):
+            self._open_waiting_room(session_id)
+            return
 
         def _join_and_fetch() -> tuple[dict[str, Any], dict[str, Any]]:
             join_res = self.client.request(ACTIONS.JOIN_EXAM, {"exam_session_id": session_id})

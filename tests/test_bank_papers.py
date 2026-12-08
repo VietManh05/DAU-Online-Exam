@@ -51,3 +51,13 @@ def test_parse_xlsx_and_duplicate(tmp_path: Path) -> None:
     assert result["valid"] is False
     assert result["stats"] == {"de": 1, "tb": 0, "kho": 0}
     assert result["errors"][0]["row"] == 3
+
+
+def test_parse_malformed_docx_returns_invalid_result(tmp_path: Path) -> None:
+    malformed = tmp_path / "bad.docx"
+    malformed.write_bytes(b"not a valid docx archive")
+
+    result = parse_bank_file(malformed)
+
+    assert result["valid"] is False
+    assert result["errors"]

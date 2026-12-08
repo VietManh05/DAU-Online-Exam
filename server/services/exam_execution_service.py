@@ -8,7 +8,7 @@ import threading
 from datetime import timedelta
 from typing import Any, Callable
 
-from common.constants import LATE_ENTRY_MINUTES, SUBMIT_GRACE_SEC
+from common.constants import EARLY_OPEN_MINUTES, LATE_OPEN_MINUTES, LATE_ENTRY_MINUTES, SUBMIT_GRACE_SEC
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso, now_utc, parse_iso
 from server.db_manager import DatabaseManager
@@ -56,7 +56,7 @@ class ExamExecutionService:
         session_id = int(data.get("exam_session_id", 0))
         sess = self.db.query_one(
             """
-            SELECT es.*, p.duration_minutes, p.exam_id
+            SELECT es.*, p.duration_minutes, p.exam_id, p.scheduled_at
             FROM exam_sessions es
             JOIN exam_plans p ON p.id = es.plan_id
             WHERE es.id = ?
@@ -65,12 +65,23 @@ class ExamExecutionService:
         )
         if not sess:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
-        if sess["proctor_id"] is not None and sess["proctor_id"] != actor.user_id:
+        if sess["proctor_id"] is None:
+            raise ProtocolError(ERR.INVALID_STATE, "Ca thi chưa được phân công giám thị")
+        if sess["proctor_id"] != actor.user_id:
             raise ProtocolError(ERR.FORBIDDEN, "Bạn không phải Giám thị được phân công cho ca thi này")
         if sess["status"] != "PENDING":
             raise ProtocolError(ERR.INVALID_STATE, f"Ca thi đang ở trạng thái '{sess['status']}', không thể mở")
         if not sess["exam_id"]:
             raise ProtocolError(ERR.INVALID_STATE, "Kế hoạch thi chưa gắn đề thi")
+
+        scheduled_dt = parse_iso(sess["scheduled_at"])
+        now_check = now_utc()
+        earliest = scheduled_dt - timedelta(minutes=EARLY_OPEN_MINUTES)
+        latest = scheduled_dt + timedelta(minutes=LATE_OPEN_MINUTES)
+        if now_check < earliest:
+            raise ProtocolError(ERR.INVALID_STATE, f"Chưa đến khung giờ mở ca (mở sớm nhất {EARLY_OPEN_MINUTES} phút)")
+        if now_check > latest:
+            raise ProtocolError(ERR.INVALID_STATE, f"Đã ngoài khung giờ mở ca ({LATE_OPEN_MINUTES} phút sau giờ dự kiến)")
 
         unassigned = self.db.query_one(
             "SELECT COUNT(*) AS cnt FROM exam_registrations WHERE exam_session_id = ? AND exam_code_id IS NULL",
@@ -93,10 +104,10 @@ class ExamExecutionService:
         self.db.execute(
             """
             UPDATE exam_sessions
-            SET proctor_id = ?, status = 'OPEN', config_locked = 1, started_at = ?, end_at = ?
+            SET proctor_id = ?, status = 'OPEN', config_locked = 1, opened_at = ?, started_at = ?, end_at = ?
             WHERE id = ?
             """,
-            (actor.user_id, started_at, end_at, session_id),
+            (actor.user_id, started_at, started_at, end_at, session_id),
         )
         self.user_service.write_audit(
             actor.user_id, actor.username, ip_addr, "SESSION_OPEN", "session", str(session_id),
@@ -272,7 +283,7 @@ class ExamExecutionService:
         session_id = int(data.get("exam_session_id", 0))
         reg = self.db.query_one(
             """
-            SELECT reg.*, es.status AS session_status, es.started_at, es.end_at,
+            SELECT reg.*, es.status AS session_status, es.opened_at, es.started_at, es.end_at,
                    es.session_name, ec.code AS exam_code, p.duration_minutes, p.scheduled_at,
                    s.name AS subject_name
             FROM exam_registrations reg
@@ -300,8 +311,11 @@ class ExamExecutionService:
             raise ProtocolError(ERR.EXAM_ENDED, "Ca thi đã kết thúc")
 
         if sub is None:
-            scheduled_at = parse_iso(reg["scheduled_at"])
-            if now_utc() > scheduled_at + timedelta(minutes=LATE_ENTRY_MINUTES):
+            opened_at_raw = reg["opened_at"] or reg["started_at"]
+            if not opened_at_raw:
+                raise ProtocolError(ERR.EXAM_NOT_STARTED, "Ca thi chưa ghi nhận thời điểm mở")
+            opened_at = parse_iso(opened_at_raw)
+            if now_utc() > opened_at + timedelta(minutes=LATE_ENTRY_MINUTES):
                 raise ProtocolError(ERR.EXAM_ENDED, f"Đã quá thời hạn vào thi ({LATE_ENTRY_MINUTES} phút)")
 
         rem = _remaining_seconds(reg["end_at"])

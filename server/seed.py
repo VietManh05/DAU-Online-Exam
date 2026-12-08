@@ -18,6 +18,7 @@ from common.constants import (
     ROLE_GIAM_THI,
     ROLE_GIANG_VIEN,
     ROLE_KHOA,
+    ROLE_TRUONG_KHOA,
     ROLE_KHAO_THI,
     ROLE_SINH_VIEN,
     SAMPLES_DIR,
@@ -31,6 +32,7 @@ ROLE_NAMES = {
     ROLE_ADMIN: "Quản trị hệ thống",
     ROLE_DAO_TAO: "Phòng Đào tạo",
     ROLE_KHOA: "Khoa",
+    ROLE_TRUONG_KHOA: "Trưởng Khoa",
     ROLE_KHAO_THI: "Phòng Khảo thí",
     ROLE_GIANG_VIEN: "Giảng viên",
     ROLE_GIAM_THI: "Giám thị coi thi",
@@ -128,8 +130,9 @@ def seed_database(db: DatabaseManager) -> None:
             ("admin", "Quản trị viên DAU", "admin@dau.edu.vn", ROLE_ADMIN, 0),
             ("daotao01", "Cán bộ Phòng Đào tạo", "daotao01@dau.edu.vn", ROLE_DAO_TAO, 0),
             ("khoa01", "Cán bộ Khoa", "khoa01@dau.edu.vn", ROLE_KHOA, 0),
+            ("truongkhoa01", "Trưởng Khoa Công nghệ thông tin", "truongkhoa01@dau.edu.vn", ROLE_TRUONG_KHOA, 0),
             ("khaothi01", "Cán bộ Phòng Khảo thí", "khaothi01@dau.edu.vn", ROLE_KHAO_THI, 0),
-            ("gv01", "TS. Nguyễn Văn Giảng (Trưởng BM)", "gv01@dau.edu.vn", ROLE_GIANG_VIEN, 1),
+            ("gv01", "TS. Nguyễn Văn Giảng", "gv01@dau.edu.vn", ROLE_GIANG_VIEN, 0),
             ("gv02", "ThS. Trần Thị Lan", "gv02@dau.edu.vn", ROLE_GIANG_VIEN, 0),
             ("gt01", "Giám thị Lê Minh Tâm", "gt01@dau.edu.vn", ROLE_GIAM_THI, 0),
         ]
@@ -344,7 +347,7 @@ def main() -> int:
     print(f"Đã khởi tạo CSDL mẫu thành công tại: {DB_PATH}")
     print(f"Đã tạo các file mẫu import tại: {SAMPLES_DIR}")
     print("Tài khoản demo (mật khẩu chung: 123456):")
-    print("  admin / daotao01 / khaothi01 / gv01 (Trưởng BM) / gv02 / gt01 / sv001..sv030")
+    print("  admin / daotao01 / khoa01 / truongkhoa01 / khaothi01 / gv01 / gv02 / gt01 / sv001..sv030")
     return 0
 
 

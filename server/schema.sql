@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS exam_plans (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     name                TEXT NOT NULL,
     subject_id          INTEGER NOT NULL REFERENCES subjects(id),
+    request_id          INTEGER REFERENCES exam_requests(id),
     exam_id             INTEGER REFERENCES exams(id),
     scheduled_at        TEXT NOT NULL,
     duration_minutes    INTEGER NOT NULL CHECK (duration_minutes > 0),
@@ -171,6 +172,7 @@ CREATE TABLE IF NOT EXISTS exam_sessions (
     config_locked     INTEGER NOT NULL DEFAULT 0 CHECK (config_locked IN (0, 1)),
     results_published INTEGER NOT NULL DEFAULT 0 CHECK (results_published IN (0, 1)),
     started_at        TEXT,
+    opened_at         TEXT,
     end_at            TEXT,
     closed_at         TEXT,
     created_at        TEXT NOT NULL
@@ -229,7 +231,11 @@ CREATE TABLE IF NOT EXISTS results (
     total_questions INTEGER NOT NULL DEFAULT 0,
     score           REAL NOT NULL DEFAULT 0.0,
     graded_at       TEXT NOT NULL,
-    published       INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1))
+    published       INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1)),
+    approval_status TEXT NOT NULL DEFAULT 'PENDING'
+                     CHECK (approval_status IN ('PENDING','APPROVED','RETURNED')),
+    approved_by     INTEGER REFERENCES users(id),
+    approved_at     TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);
@@ -281,6 +287,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    action TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT DEFAULT '',
+    entity_type TEXT DEFAULT '',
+    entity_id TEXT DEFAULT '',
+    is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0,1)),
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
 
@@ -296,6 +315,16 @@ CREATE TABLE IF NOT EXISTS exam_requests (
     created_by INTEGER NOT NULL REFERENCES users(id),
     pdt_by INTEGER REFERENCES users(id),
     khoa_by INTEGER REFERENCES users(id),
+    semester TEXT DEFAULT '',
+    academic_year TEXT DEFAULT '',
+    expected_student_count INTEGER NOT NULL DEFAULT 0,
+    expected_question_count INTEGER NOT NULL DEFAULT 30,
+    expected_paper_count INTEGER NOT NULL DEFAULT 5,
+    duration_minutes INTEGER NOT NULL DEFAULT 45,
+    exam_type TEXT DEFAULT 'TRAC_NGHIEM',
+    suggested_exam_date TEXT DEFAULT '',
+    suggested_start_time TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -313,6 +342,9 @@ CREATE TABLE IF NOT EXISTS exam_papers (
     seed INTEGER NOT NULL,
     title TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'DA_TAO',
+    approved_by INTEGER REFERENCES users(id),
+    approved_at TEXT,
+    return_reason TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     UNIQUE(request_id, paper_no)
 );
