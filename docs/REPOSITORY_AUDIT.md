@@ -4,7 +4,7 @@
 
 - Repository có kiến trúc Python + TCP socket thuần + Tkinter + SQLite.
 - Server sử dụng file framing JSON/khối file, socket đa luồng và SQLite WAL.
-- Baseline test: `21 passed` bằng `python -m pytest -q`.
+- Baseline test hiện tại: `24 passed` bằng `python -m pytest -q`.
 - Kiểm tra không dùng giao thức web: PASS.
 - Database live: `PRAGMA integrity_check` trả `ok`; `foreign_key_check` không có lỗi.
 - Nhánh `main` đồng bộ remote tại lúc audit.
@@ -23,25 +23,23 @@
 
 | Module | Chức năng | Trạng thái | Vấn đề/bằng chứng |
 |---|---|---|---|
-| `exam_request` | Tạo/duyệt/chuyển đề | PARTIAL | Đã nối sang `exams/exam_codes`, nhưng thiếu Trưởng Khoa và trạng thái chi tiết |
-| `question_bank` | Import và trùng câu | PARTIAL | Trùng được xử lý; chưa có versioning và gắn đúng ngân hàng theo nghiệp vụ |
-| `exam_paper` | Sinh nhiều đề | PARTIAL | Đã có 4–6 đề nhưng chưa có quy trình phê duyệt Trưởng Khoa |
-| `handover` | Bàn giao Khảo thí | PARTIAL | Có audit/handover; chưa có phiếu tiếp nhận và khóa phiên bản đầy đủ |
-| `scheduling` | Kế hoạch/phòng/giám thị | PARTIAL | Có trùng lịch sinh viên, còn thiếu trùng phòng/giám thị hoàn chỉnh |
-| `exam_execution` | Mở ca/làm bài | PARTIAL | Có mở ca/lưu bài; thiếu opened_at policy và waiting-room đầy đủ |
-| `resume` | Auto-save/resume | DONE/PARTIAL | Có UPSERT/ACK/offline queue, cần test restart và device takeover |
-| `grading` | Chấm/phúc khảo/công bố | DONE/PARTIAL | Có chấm và phúc khảo; cần kiểm thử quyền và state đầy đủ |
-| `Tkinter UI` | Giao diện theo vai trò | NEEDS_UI_REFINEMENT | Đủ khung chức năng, cần loading/theme/empty-state/role clarity |
-| `security` | RBAC/upload/session | PARTIAL | RBAC Server tồn tại; còn thiếu role Trưởng Khoa riêng, scope và một số validation |
+| `exam_request` | Tạo/duyệt/trả lại/gửi lại | IMPLEMENTED/PARTIAL TEST | Có thông tin tổ chức, LIST_MY_REQUESTS, return/resubmit và notification |
+| `question_bank` | Import/trùng/gắn yêu cầu | IMPLEMENTED/PARTIAL TEST | Trùng được loại bỏ; còn thiếu versioning ngân hàng đầy đủ |
+| `exam_paper` | Sinh nhiều đề + Trưởng Khoa duyệt | IMPLEMENTED/PARTIAL TEST | Có 4–6 đề, approve/return paper và chặn bàn giao chưa duyệt |
+| `handover` | Bàn giao và chuyển sang luồng thi | IMPLEMENTED/PARTIAL TEST | Chuyển papers sang exams/codes; còn thiếu receipt/phiếu tiếp nhận riêng |
+| `scheduling` | Kế hoạch/phòng/giám thị | IMPLEMENTED/PARTIAL TEST | Có request_id, kiểm tra trùng phòng/giám thị và phân quyền Khảo thí |
+| `exam_execution` | Mở ca/phòng chờ/làm bài | IMPLEMENTED/PARTIAL TEST | Có opened_at, proctor assignment, late entry và phòng chờ; cần GUI nhiều máy |
+| `resume` | Auto-save/resume | IMPLEMENTED/PARTIAL TEST | Có UPSERT/ACK/offline queue/SYNC; cần restart/device takeover toàn diện |
+| `grading` | Chấm/phúc khảo/công bố | IMPLEMENTED/PARTIAL TEST | Có chấm, phúc khảo, duyệt kết quả trước publish |
+| `Tkinter UI` | Giao diện theo vai trò | IMPLEMENTED/PARTIAL UX TEST | Có role UI và menu ít nút; chưa có kiểm tra GUI thực tế qua LAN |
+| `security` | RBAC/upload/session | IMPLEMENTED/PARTIAL TEST | RBAC, upload purpose, FULL, lockout IP/username; token/TLS LAN là giới hạn kiến trúc |
 
 ## 4. Phát hiện P0 cần xử lý trước
 
-1. Cần xác nhận role `TRUONG_KHOA` riêng thay thế hoàn toàn cờ phê duyệt legacy.
-2. `join_exam` chưa có chính sách nhập muộn nhất quán dựa trên `started_at/opened_at`.
-3. `open_session` cần bắt buộc giám thị phân công và kiểm tra khung giờ.
-4. Luồng bàn giao chưa bắt buộc Trưởng Khoa duyệt.
-5. Kế hoạch chưa truy ngược đủ về yêu cầu và trạng thái xếp lịch.
-6. Cần thêm test xuyên suốt mới và role-specific negative test.
+1. Giữ kiểm tra end-to-end GUI nhiều máy LAN để xác nhận phòng chờ/thông báo trên thực tế.
+2. Hoàn thiện versioning ngân hàng/câu hỏi và phiếu tiếp nhận bàn giao riêng nếu nghiệm thu yêu cầu truy vết dạng thực thể.
+3. Thêm negative test cho room/proctor conflict và publish-before-approval.
+4. Kiểm chứng server restart/reconnect hai thiết bị bằng test service/socket riêng.
 
 ## 5. Rủi ro đang theo dõi
 

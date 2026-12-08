@@ -145,6 +145,32 @@ def test_return_and_resubmit_request(tmp_path: Path) -> None:
     db.close_all()
 
 
+def test_notification_is_persistent_and_read_state_updates(tmp_path: Path) -> None:
+    db = DatabaseManager(tmp_path / "notification.db")
+    seed_database(db)
+    users = UserService(db, SessionManager())
+    gv = _session(db, "gv01")
+
+    notification_id = users.create_notification(
+        gv.user_id,
+        "TEST_NOTIFICATION",
+        "Thông báo kiểm thử",
+        "Nội dung thông báo",
+        "exam_request",
+        "123",
+    )
+    listed = users.list_notifications(gv)
+    assert len(listed["items"]) >= 1
+    unread = next(item for item in listed["items"] if item["id"] == notification_id)
+    assert unread["is_read"] == 0
+
+    read = users.mark_notification_read(gv, {"notification_id": notification_id})
+    assert read["is_read"] is True
+    marked = db.query_one("SELECT is_read FROM notifications WHERE id=?", (notification_id,))
+    assert marked["is_read"] == 1
+    db.close_all()
+
+
 def test_import_bank_uses_selected_subject(tmp_path: Path) -> None:
     db = DatabaseManager(tmp_path / "subject-bank.db")
     seed_database(db)

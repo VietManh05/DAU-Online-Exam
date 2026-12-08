@@ -215,6 +215,14 @@ def test_exam_lifecycle_codes_handover_conflict_and_archive(tmp_path: Path) -> N
     pl1 = db.query_one("SELECT scheduled_at FROM exam_plans WHERE id = 1")
     pl2 = sched.create_plan(kt01, {"name": "Kế hoạch trùng giờ", "subject_id": 1, "exam_id": ex["id"], "scheduled_at": pl1["scheduled_at"], "duration_minutes": 30}, "127.0.0.1")
     rm2 = sched.assign_room(kt01, {"plan_id": pl2["id"], "room_name": "PM-305", "session_name": "Ca trùng"}, "127.0.0.1")
+    occupied_room = db.query_one("SELECT room_name FROM exam_rooms WHERE plan_id=1")["room_name"]
+    with pytest.raises(ProtocolError) as e_room:
+        sched.assign_room(kt01, {"plan_id": pl2["id"], "room_name": occupied_room, "session_name": "Ca trùng phòng"}, "127.0.0.1")
+    assert e_room.value.code == ERR.SCHEDULE_CONFLICT
+    gt01 = db.query_one("SELECT id FROM users WHERE username='gt01'")
+    with pytest.raises(ProtocolError) as e_proctor:
+        sched.assign_proctor(kt01, {"exam_session_id": rm2["session_id"], "proctor_id": gt01["id"]}, "127.0.0.1")
+    assert e_proctor.value.code == ERR.SCHEDULE_CONFLICT
     with pytest.raises(ProtocolError) as e_conf:
         sched.import_candidates(kt01, {"exam_session_id": rm2["session_id"], "usernames": ["sv001"]}, "127.0.0.1")
     assert e_conf.value.code == ERR.SCHEDULE_CONFLICT
@@ -226,5 +234,9 @@ def test_exam_lifecycle_codes_handover_conflict_and_archive(tmp_path: Path) -> N
     with zipfile.ZipFile(arch_path, "r") as zf:
         names = set(zf.namelist())
         assert {"session.json", "submissions.json", "results.json", "manifest.json"}.issubset(names)
+
+    with pytest.raises(ProtocolError) as e_publish:
+        grad.publish_results(kt01, {"exam_session_id": 1, "publish": True}, "127.0.0.1")
+    assert e_publish.value.code == ERR.INVALID_STATE
 
     db.close_all()

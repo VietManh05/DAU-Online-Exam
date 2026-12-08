@@ -20,6 +20,38 @@ from client.local_queue import PendingAnswerQueue
 from client.socket_client import ClientError, SocketClient
 
 
+def test_waiting_room_blocks_paper_before_proctor_open(tmp_path: Path) -> None:
+    db = DatabaseManager(tmp_path / "waiting.db")
+    seed_database(db)
+    srv = SocketServer(db=db, host="127.0.0.1", port=0)
+    srv.start()
+    proctor = SocketClient()
+    student = SocketClient()
+    try:
+        proctor.connect("127.0.0.1", srv.port)
+        proctor.login("gt01", "123456")
+        student.connect("127.0.0.1", srv.port)
+        student.login("sv001", "123456")
+
+        waiting = student.request(ACTIONS.JOIN_WAITING_ROOM, {"exam_session_id": 1})
+        assert waiting["status"] == "PENDING"
+        assert waiting["can_start"] is False
+
+        with pytest.raises(ClientError) as paper_error:
+            student.request(ACTIONS.GET_EXAM_PAPER, {"exam_session_id": 1})
+        assert paper_error.value.code == ERR.INVALID_STATE
+
+        proctor.request(ACTIONS.SESSION_OPEN, {"exam_session_id": 1})
+        waiting_open = student.request(ACTIONS.JOIN_WAITING_ROOM, {"exam_session_id": 1})
+        assert waiting_open["status"] == "OPEN"
+        assert waiting_open["can_start"] is True
+    finally:
+        proctor.disconnect()
+        student.disconnect()
+        srv.stop()
+        db.close_all()
+
+
 def test_save_answer_crash_recovery_idempotent_submit_and_no_answer_leak(tmp_path: Path) -> None:
     """Task 10.3-10.11, 13.2a, 13.4, 13.5: Không lộ đáp án đúng, lưu từng câu, tắt Client mở lại còn đủ, nộp trùng chỉ 1 bản ghi."""
     db = DatabaseManager(tmp_path / "flow.db")
