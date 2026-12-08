@@ -95,6 +95,7 @@ def run_check() -> list[str]:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     violations = run_check()
     if violations:
         print("FAIL: Phát hiện thư viện/giao thức web bị cấm:")
