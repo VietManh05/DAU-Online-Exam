@@ -201,7 +201,7 @@ class ClientMainApp:
 
         tk.Label(
             card,
-            text="TK mẫu (MK 123456): admin · daotao01 · khoa · khaothi01 · gv01 · gt01 · sv001 (hoặc SBD 2151220001)",
+            text="TK mẫu: admin · daotao01 · khoa01 · truongkhoa01 · khaothi01 · gv01 · gt01 · sv001 (mật khẩu: xem README mục 3)",
             font=("Segoe UI", 8),
             fg="#64748B",
             bg=BG_SURFACE,

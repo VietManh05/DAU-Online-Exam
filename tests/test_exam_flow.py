@@ -18,12 +18,71 @@ from common.constants import LATE_ENTRY_MINUTES, LATE_OPEN_MINUTES
 from common.protocol import ACTIONS, ERR
 from common.utils import now_utc, parse_iso
 from server.db_manager import DatabaseManager
+from server.services.exam_execution_service import ExamExecutionService
+from server.services.user_service import UserService
+from server.session_middleware import SessionInfo, SessionManager
 from server.scheduler import ServerScheduler
 from server.seed import seed_database
 from server.socket_server import SocketServer
 from client.local_queue import PendingAnswerQueue
 from client.socket_client import ClientError, SocketClient
 from tests.socket_test_support import login_test
+from tools.seed_demo_data import DEMO_SESSION_NAME, build_demo_data
+
+
+def test_demo_seed_schedules_session_in_utc_and_proctor_can_open(tmp_path: Path) -> None:
+    db = DatabaseManager(tmp_path / "demo-seed.db")
+    try:
+        build_demo_data(db, "Dau@12345")
+        demo_session = db.query_one(
+            "SELECT id, plan_id FROM exam_sessions WHERE session_name = ?",
+            (DEMO_SESSION_NAME,),
+        )
+        assert demo_session is not None
+
+        # Simulate the old local-time-as-UTC schedule, then rerun the demo seed.
+        stale_schedule = (now_utc() + timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db.execute(
+            "UPDATE exam_plans SET scheduled_at = ? WHERE id = ?",
+            (stale_schedule, demo_session["plan_id"]),
+        )
+        build_demo_data(db, "Dau@12345")
+
+        demo_session = db.query_one(
+            "SELECT id, plan_id FROM exam_sessions WHERE session_name = ?",
+            (DEMO_SESSION_NAME,),
+        )
+        scheduled_at = parse_iso(
+            db.query_one(
+                "SELECT scheduled_at FROM exam_plans WHERE id = ?",
+                (demo_session["plan_id"],),
+            )["scheduled_at"]
+        )
+        assert now_utc() - timedelta(minutes=15) <= scheduled_at <= now_utc() + timedelta(minutes=15)
+
+        proctor = db.query_one(
+            """SELECT u.id, u.username, u.full_name, r.code AS role
+               FROM users u JOIN roles r ON r.id = u.role_id
+               WHERE u.username = 'gt01'"""
+        )
+        actor = SessionInfo(
+            token="demo-proctor",
+            user_id=proctor["id"],
+            username=proctor["username"],
+            full_name=proctor["full_name"],
+            role=proctor["role"],
+            is_head_of_dept=False,
+            conn_id="demo-proctor",
+            ip_addr="127.0.0.1",
+            expires_at=now_utc().timestamp() + 3600,
+        )
+        service = ExamExecutionService(db, UserService(db, SessionManager()))
+        opened = service.open_session(
+            actor, {"exam_session_id": demo_session["id"]}, "127.0.0.1"
+        )
+        assert opened["status"] == "OPEN"
+    finally:
+        db.close_all()
 
 
 def test_waiting_room_blocks_paper_before_proctor_open(tmp_path: Path) -> None:

@@ -41,7 +41,21 @@ python -m server.seed
 
 Lệnh này tạo `data/exam.db` cùng bộ file mẫu tại `data/samples/` (15 câu hỏi `.xlsx`, `.csv`, `.docx` bảng/văn bản và danh sách sinh viên `.csv`).
 
-### Tài khoản demo mặc định (mật khẩu chung: `123456`)
+### Bộ dữ liệu demo đầy đủ (khuyến nghị cho GUI)
+
+```bash
+python tools/seed_demo_data.py --reset
+```
+
+Lệnh này sao lưu CSDL cũ vào `data/backups/demo_reset_*`, tạo lại `data/exam.db`, đặt mật khẩu demo chung **`Dau@12345`** (không bắt đổi mật khẩu) và dựng sẵn:
+
+- 3 yêu cầu thi: 1 yêu cầu đã chạy tới ca thi, 1 yêu cầu chờ Trưởng Khoa duyệt đề, 1 yêu cầu chờ Phòng Đào tạo duyệt.
+- Bộ đề đã duyệt và bàn giao cho yêu cầu chính, kèm 2 mã đề `P01`/`P02`.
+- 1 ca thi `PENDING` đã khóa cấu hình, giám thị `gt01`, 10 thí sinh `sv001..sv010` đã được gán mã đề.
+
+Ca demo được xếp lịch theo UTC, bắt đầu sau 5 phút nên giám thị có thể mở ngay trong khung cho phép. Mật khẩu của mọi tài khoản seed sau khi chạy script là `Dau@12345`.
+
+### Tài khoản demo của `server.seed` (mật khẩu chung: `123456`)
 
 Tài khoản seed yêu cầu đổi mật khẩu ở lần đăng nhập đầu tiên; mật khẩu mới phải có ít nhất 8 ký tự. Sau khi seed dữ liệu sạch, hãy chọn và ghi lại mật khẩu demo mới cho từng tài khoản trước khi chạy các bước tiếp theo. Không dùng mật khẩu demo trong môi trường thật.
 
