@@ -2,8 +2,7 @@
 
 **Repository:** DAU-Online-Exam
 
-Ứng dụng **Client – Server độc lập (standalone)** phục vụ đồ án Lập trình mạng, sử dụng **Python 3.10+**, **TCP Socket thuần (`socket`)**, **Tkinter**, và **SQLite (WAL)**.  
-**Cam kết:** Không sử dụng HTTP/HTTPS, REST API, GraphQL, gRPC, WebSocket hay bất kỳ thư viện/framework web nào.
+Ứng dụng **Client – Server độc lập (standalone)** phục vụ đồ án Lập trình mạng, sử dụng **Python 3.10+**, **TCP Socket thuần (`socket`)**, **Tkinter**, và **SQLite (WAL)**. Client và Server trao đổi nghiệp vụ qua giao thức TCP hiện tại. Tích hợp AI là kết nối HTTPS outbound riêng từ Server tới provider; Client không gọi provider và không nhận API key.
 
 ---
 
@@ -44,15 +43,28 @@ Lệnh này tạo `data/exam.db` cùng bộ file mẫu tại `data/samples/` (15
 
 ### Tài khoản demo mặc định (mật khẩu chung: `123456`)
 
+Tài khoản seed yêu cầu đổi mật khẩu ở lần đăng nhập đầu tiên; mật khẩu mới phải có ít nhất 8 ký tự. Sau khi seed dữ liệu sạch, hãy chọn và ghi lại mật khẩu demo mới cho từng tài khoản trước khi chạy các bước tiếp theo. Không dùng mật khẩu demo trong môi trường thật.
+
 | Tài khoản | Vai trò | Ghi chú |
 |---|---|---|
 | `admin` | Quản trị (`ADMIN`) | Quản trị tài khoản, phân quyền, audit log |
-| `daotao01` | Đào tạo (`DAO_TAO`) | Học phần, kế hoạch, phòng/ca thi, danh sách SV |
-| `khoa01` | Khoa (`KHOA`) | Tạo đề, duyệt luồng Khoa, chuyển đề sang Khảo thí |
-| `truongkhoa01` | Trưởng Khoa (`TRUONG_KHOA`) | Duyệt đề, trả đề cho Khoa |
-| `khaothi01` | Khảo thí (`KHAO_THI`) | Tiếp nhận bàn giao đề, sinh mã đề, công bố điểm, lưu trữ |
+| `daotao01` | Đào tạo (`DAO_TAO`) | Quản lý học phần/tài khoản và duyệt yêu cầu thi |
+| `gv01` | Giảng viên (`GIANG_VIEN`) | Tạo yêu cầu thi, nhập ngân hàng câu hỏi và theo dõi yêu cầu |
+| `khoa01` | Khoa (`KHOA`) | Tạo bộ đề từ yêu cầu đã duyệt, gửi Trưởng Khoa duyệt, bàn giao đề |
+| `truongkhoa01` | Trưởng Khoa (`TRUONG_KHOA`) | Duyệt hoặc trả bộ đề của Khoa |
+| `khaothi01` | Khảo thí (`KHAO_THI`) | Nhận bàn giao, lập lịch từ yêu cầu, xếp phòng/ca, thí sinh và giám thị |
 | `gt01` | Giám thị (`GIAM_THI`) | Mở/đóng ca thi, giám sát thời gian thực, ghi sự cố |
 | `sv001` .. `sv030` | Sinh viên (`SINH_VIEN`) | `sv001..sv010` đã được xếp sẵn vào Ca 1 demo |
+
+### Quy trình tạo và tổ chức kỳ thi
+
+1. Giảng viên tạo yêu cầu và nhập ngân hàng câu hỏi gắn với yêu cầu đó.
+2. Phòng Đào tạo duyệt yêu cầu; Khoa tạo bộ đề; Trưởng Khoa duyệt hoặc trả bộ đề.
+3. Khoa bàn giao bộ đề đã duyệt; Phòng Khảo thí xác nhận tiếp nhận rồi mới lập lịch.
+4. Khảo thí tạo phòng/ca, thêm thí sinh, phân công giám thị và khóa cấu hình.
+5. Sinh viên chỉ vào phòng chờ; Server chỉ cho bắt đầu làm bài sau khi giám thị mở ca.
+
+Các lệnh tạo đề trực tiếp và lập lịch không gắn yêu cầu không còn được cấp quyền. Lịch thi được tạo từ danh sách yêu cầu đã bàn giao và tiếp nhận.
 
 ---
 
@@ -78,14 +90,37 @@ Lệnh này tạo `data/exam.db` cùng bộ file mẫu tại `data/samples/` (15
    ```
    Nhập **IP Server** hiển thị trên Server Dashboard và cổng `5000`, bấm **Kiểm tra / Kết nối TCP**, sau đó đăng nhập.
 
+   Trước khi chạy GUI từ máy Client, có thể kiểm tra đường TCP từ máy thứ hai bằng:
+   ```bash
+   python -m tools.lan_smoke_client 192.168.1.20 --port 5000
+   ```
+   Thay địa chỉ ví dụ bằng IPv4 LAN thực tế của Server. `PASS` chỉ xác nhận TCP và `GET_SERVER_INFO`; nghiệm thu đầy đủ cần tiếp tục đăng nhập trên GUI, chạy một luồng nghiệp vụ, và xác nhận Client xuất hiện trong Server Dashboard. Nếu probe thất bại, kiểm tra hai máy cùng mạng, Windows Firewall inbound TCP 5000 và địa chỉ bind của Server.
+
 ---
 
-## 5. Chạy kiểm thử & chứng minh không dùng giao thức web
+## 5. Cấu hình AI phân loại độ khó (chỉ trên Server)
+
+AI provider chạy ở Server, tách khỏi giao thức TCP giữa Client và Server. Trước khi khởi động Server, cấu hình các biến môi trường trong phiên chạy Server:
+
+```powershell
+$env:DAU_AI_PROVIDER = "google-gemini"
+$env:DAU_AI_API_KEY = "<server-only-secret>"
+$env:DAU_AI_MODEL = "gemini-flash-latest"
+# Tùy chọn; mặc định gọi Gemini generateContent qua HTTPS.
+# $env:DAU_AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+$env:DAU_AI_RATE_LIMIT_PER_MINUTE = "30"
+```
+
+Gemini dùng `generateContent` với JSON response mode. Có thể chọn `openai-compatible` thay thế và cấu hình model/endpoint tương thích riêng. Không lưu API key trong `config.json`, mã nguồn hoặc gói cài đặt Client. Nếu thiếu provider hoặc credential, Server từ chối khởi chạy job AI và giữ nguyên dữ liệu phân loại hiện tại. Có thể phân loại thủ công bằng Giảng viên. Job được tạo bởi Khoa sau khi yêu cầu thi được Phòng Đào tạo duyệt; Giảng viên xác nhận đề xuất riêng trong màn hình ngân hàng câu hỏi.
+
+## 6. Chạy kiểm thử giao thức và regression
 
 ```bash
 python tests/check_no_web.py
 python -m pytest -v
 python -m tests.load_test
 ```
+
+Không coi test TCP/localhost là xác nhận GUI click-through hoặc LAN nhiều máy; cần chạy thủ công trên ít nhất hai máy để nghiệm thu các phần đó.
 
 Chi tiết kịch bản demo 15 phút, sơ đồ kiến trúc/tuần tự và hướng dẫn bắt gói Wireshark xem trong thư mục [docs/](docs/).

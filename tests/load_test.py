@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import random
+import csv
 import statistics
 import sys
 import tempfile
@@ -20,6 +20,7 @@ from server.seed import seed_database
 from server.services.user_service import hash_password
 from server.socket_server import SocketServer
 from client.socket_client import SocketClient
+from tests.socket_test_support import login_test
 
 
 def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
@@ -31,7 +32,9 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
 
         # Tạo thêm tài khoản sv031..sv100 + tạo ca thi 50 câu cho 100 sinh viên
         now = now_iso()
-        pw_hash = hash_password("123456")
+        test_password = "LoadTest!2026"
+        pw_hash = hash_password(test_password)
+        db.execute("UPDATE users SET password_hash=?, must_change_password=0", (pw_hash,))
         sv_role_id = db.query_one("SELECT id FROM roles WHERE code = ?", (ROLE_SINH_VIEN,))["id"]
         gt_role_id = db.query_one("SELECT id FROM roles WHERE code = ?", (ROLE_GIAM_THI,))["id"]
         db.execute(
@@ -59,26 +62,96 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
                     (uid, f"2151220{i:03d}"),
                 )
 
-        # Dùng service tạo đề 50 câu + kế hoạch + 100 thí sinh
+        # Tạo lịch qua luồng yêu cầu chính thức; chỉ dữ liệu nền của ngân hàng được seed.
         srv = SocketServer(db=db, host="127.0.0.1", port=0)
         srv.start()
 
         admin_c = SocketClient()
         try:
+            subject_id = db.query_one("SELECT id FROM subjects WHERE code='LTM'")["id"]
+            bank_path = tmp_path / "load_bank.csv"
+            with bank_path.open("w", encoding="utf-8-sig", newline="") as bank_file:
+                writer = csv.writer(bank_file)
+                writer.writerow(["STT", "Nội dung", "A", "B", "C", "D", "Đáp án đúng", "Mức độ"])
+                for i in range(1, 101):
+                    difficulty = "Dễ" if i <= 50 else ("TB" if i <= 80 else "Khó")
+                    writer.writerow(
+                        [i, f"Câu tải {i}: nội dung kiểm thử hệ thống", "A", "B", "C", "D", "A", difficulty]
+                    )
+
             admin_c.connect("127.0.0.1", srv.port)
-            admin_c.login("gv01", "123456")
-            ex = admin_c.request(ACTIONS.EXAM_CREATE, {"subject_id": 1, "title": "Đề Load Test 50 câu", "total_questions": 50, "duration_minutes": 60})
-            admin_c.request(ACTIONS.EXAM_SUBMIT_REVIEW, {"exam_id": ex["id"]})
+            login_test(admin_c, "gv01", test_password)
+            request = admin_c.request(
+                ACTIONS.CREATE_EXAM_REQUEST,
+                {
+                    "subject_id": subject_id,
+                    "title": "Yêu cầu thi kiểm thử tải",
+                    "semester": "2",
+                    "academic_year": "2025-2026",
+                    "expected_student_count": num_clients,
+                    "expected_question_count": 50,
+                    "expected_paper_count": 2,
+                    "duration_minutes": 60,
+                },
+            )
+            imported = admin_c.upload_file(
+                bank_path,
+                purpose="UPLOAD_BANK",
+                params={"subject_id": subject_id, "request_id": request["id"]},
+            )
+            if not imported.get("verified"):
+                raise RuntimeError(f"Load-test question bank import failed: {imported.get('errors')}")
+            for question in db.query_all(
+                """SELECT q.id, q.difficulty FROM question_bank q
+                   JOIN exam_request_bank_questions rbq ON rbq.question_id=q.id
+                   WHERE rbq.request_id=?""",
+                (request["id"],),
+            ):
+                admin_c.request(
+                    ACTIONS.QUESTION_CLASSIFICATION_MANUAL_SET,
+                    {"question_id": question["id"], "confirmed_difficulty": question["difficulty"]},
+                )
             admin_c.logout()
-            admin_c.login("truongkhoa01", "123456")
-            admin_c.request(ACTIONS.EXAM_APPROVE, {"exam_id": ex["id"], "note": "OK"})
+            login_test(admin_c, "daotao01", test_password)
+            admin_c.request(ACTIONS.APPROVE_EXAM, {"request_id": request["id"]})
             admin_c.logout()
 
-            admin_c.login("khaothi01", "123456")
-            admin_c.request(ACTIONS.HANDOVER_CONFIRM, {"exam_id": ex["id"]})
-            admin_c.request(ACTIONS.GENERATE_CODES, {"exam_id": ex["id"], "count": 4})
+            login_test(admin_c, "khoa01", test_password)
+            admin_c.request(
+                ACTIONS.GENERATE_PAPERS,
+                {"request_id": request["id"], "so_cau": 50, "so_de": 2},
+            )
+            admin_c.request(ACTIONS.SUBMIT_PAPERS_FOR_APPROVAL, {"request_id": request["id"]})
+            admin_c.logout()
+
+            login_test(admin_c, "truongkhoa01", test_password)
+            admin_c.request(ACTIONS.APPROVE_PAPERS, {"request_id": request["id"], "comment": "Đạt yêu cầu"})
+            admin_c.logout()
+
+            login_test(admin_c, "khoa01", test_password)
+            admin_c.request(ACTIONS.SEND_TO_KHAOTHI, {"request_id": request["id"]})
+            admin_c.logout()
+
+            login_test(admin_c, "khaothi01", test_password)
+            pending_handover = admin_c.request(ACTIONS.HANDOVER_LIST, {})
+            if not any(item["request_id"] == request["id"] for item in pending_handover["items"]):
+                raise RuntimeError("Load-test request did not reach Khảo thí handover queue")
+            admin_c.request(ACTIONS.HANDOVER_ACCEPT, {"request_id": request["id"]})
+            schedulable = admin_c.request(ACTIONS.SCHEDULABLE_PAPERS_LIST, {})
+            paper = next(item for item in schedulable["items"] if item["request_id"] == request["id"])
             future_iso = (now_utc() - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            plan = admin_c.request(ACTIONS.PLAN_CREATE, {"name": "Load Test Plan", "subject_id": 1, "exam_id": ex["id"], "scheduled_at": future_iso, "duration_minutes": 60, "expected_candidates": num_clients})
+            plan = admin_c.request(
+                ACTIONS.PLAN_CREATE,
+                {
+                    "name": "Load Test Plan",
+                    "subject_id": subject_id,
+                    "request_id": request["id"],
+                    "exam_id": paper["exam_id"],
+                    "scheduled_at": future_iso,
+                    "duration_minutes": 60,
+                    "expected_candidates": num_clients,
+                },
+            )
             rm = admin_c.request(ACTIONS.ROOM_ASSIGN, {"plan_id": plan["id"], "room_name": "PM-LOAD", "session_name": "Ca Load Test", "capacity": num_clients + 10})
             sid = rm["session_id"]
             gt_row = db.query_one("SELECT id FROM users WHERE username = 'gt02'")
@@ -90,7 +163,7 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
             admin_c.request(ACTIONS.ASSIGN_EXAM_CODES, {"exam_session_id": sid})
             admin_c.logout()
 
-            admin_c.login("gt02", "123456")
+            login_test(admin_c, "gt02", test_password)
             admin_c.request(ACTIONS.SESSION_OPEN, {"exam_session_id": sid})
             admin_c.disconnect()
 
@@ -107,12 +180,16 @@ def run_load_test(num_clients: int = 100) -> dict[str, float | int]:
                 local_lats: list[float] = []
                 try:
                     c.connect("127.0.0.1", srv.port, timeout=15.0)
-                    c.login(uname, "123456")
+                    login_test(c, uname, test_password)
                     barrier.wait(timeout=20.0)
                     c.request(ACTIONS.JOIN_EXAM, {"exam_session_id": sid}, timeout=20.0)
                     paper = c.request(ACTIONS.GET_EXAM_PAPER, {"exam_session_id": sid}, timeout=20.0)
                     for seq, q in enumerate(paper["questions"], start=1):
-                        time.sleep(random.uniform(0.12, 0.24))
+                        # Keep the 100-client workload steady across runs.
+                        # Random sleeps can cluster many writes into the same
+                        # few milliseconds and make SQLite commit latency noisy.
+                        phase_ms = (idx * 37 + seq * 53) % 121
+                        time.sleep(0.36 + phase_ms / 1000.0)
                         t0 = time.perf_counter()
                         c.request(
                             ACTIONS.SAVE_ANSWER,

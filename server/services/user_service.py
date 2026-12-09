@@ -7,9 +7,7 @@ import hashlib
 import hmac
 import logging
 import secrets
-import threading
 import time
-from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +17,12 @@ from common.constants import (
     LOGIN_LOCKOUT_SEC,
     LOGIN_WINDOW_SEC,
     MAX_LOGIN_ATTEMPTS,
-    MAX_LOGIN_ATTEMPTS_PER_IP,
     PBKDF2_ITERATIONS,
     ROLE_ADMIN,
+    ROLE_DAO_TAO,
     ROLE_GIANG_VIEN,
     ROLE_SINH_VIEN,
+    ROLE_TRUONG_KHOA,
 )
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso
@@ -58,11 +57,6 @@ class UserService:
     def __init__(self, db: DatabaseManager, sessions: SessionManager) -> None:
         self.db = db
         self.sessions = sessions
-        self._attempt_lock = threading.Lock()
-        self._failed_attempts: dict[tuple[str, str], deque[float]] = {}
-        self._locked_until: dict[tuple[str, str], float] = {}
-        self._failed_attempts_by_ip: dict[str, deque[float]] = {}
-        self._locked_ips_until: dict[str, float] = {}
 
         # Gắn hook audit vào SessionManager
         self.sessions.set_audit_hook(self.write_audit)
@@ -102,6 +96,44 @@ class UserService:
             (user_id, action, title, message, entity_type, entity_id, now_iso()),
         )
 
+    def notify_role(
+        self,
+        role_code: str,
+        action: str,
+        title: str,
+        message: str = "",
+        entity_type: str = "",
+        entity_id: str = "",
+    ) -> int:
+        """Send an in-app notification to active users with the given role."""
+        recipients = self.db.query_all(
+            """SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id
+               WHERE r.code=? AND u.is_active=1""",
+            (role_code,),
+        )
+        for recipient in recipients:
+            self.create_notification(
+                recipient["id"], action, title, message, entity_type, entity_id
+            )
+        return len(recipients)
+
+    def notify_users(
+        self,
+        user_ids: list[int] | tuple[int, ...] | set[int],
+        action: str,
+        title: str,
+        message: str = "",
+        entity_type: str = "",
+        entity_id: str = "",
+    ) -> int:
+        """Send an in-app notification to a deduplicated list of users."""
+        recipients = list(dict.fromkeys(int(user_id) for user_id in user_ids if user_id))
+        for user_id in recipients:
+            self.create_notification(
+                user_id, action, title, message, entity_type, entity_id
+            )
+        return len(recipients)
+
     def list_notifications(self, actor: SessionInfo) -> dict[str, Any]:
         rows = self.db.query_all(
             """SELECT id, action, title, message, entity_type, entity_id, is_read, created_at, read_at
@@ -124,52 +156,64 @@ class UserService:
         )
         return {"notification_id": notification_id, "is_read": True}
 
-    def _check_lockout(self, username: str, ip_addr: str) -> None:
-        key = (username.lower(), ip_addr)
+    def _check_lockout(self, username: str) -> None:
         now = time.time()
-        with self._attempt_lock:
-            ip_until = self._locked_ips_until.get(ip_addr)
-            if ip_until and now < ip_until:
-                remain = int(ip_until - now) + 1
-                raise ProtocolError(ERR.ACCOUNT_LOCKED, f"Nguồn IP tạm khóa do dò mật khẩu. Thử lại sau {remain} giây")
-            if ip_until and now >= ip_until:
-                self._locked_ips_until.pop(ip_addr, None)
-                self._failed_attempts_by_ip.pop(ip_addr, None)
-            until = self._locked_until.get(key)
-            if until and now < until:
-                remain = int(until - now) + 1
-                raise ProtocolError(
-                    ERR.ACCOUNT_LOCKED,
-                    f"Tài khoản/IP tạm khóa do nhập sai nhiều lần. Thử lại sau {remain} giây",
-                )
-            if until and now >= until:
-                self._locked_until.pop(key, None)
-                self._failed_attempts.pop(key, None)
+        username_norm = username.lower()
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM login_failures WHERE failed_at < ?", (now - LOGIN_WINDOW_SEC,))
+            conn.execute("DELETE FROM login_lockouts WHERE scope='ip'")
+            row = conn.execute(
+                "SELECT locked_until FROM login_lockouts WHERE scope='user' AND scope_key=?",
+                (username_norm,),
+            ).fetchone()
+            if row:
+                until = float(row["locked_until"])
+                if now >= until:
+                    conn.execute(
+                        "DELETE FROM login_lockouts WHERE scope='user' AND scope_key=?",
+                        (username_norm,),
+                    )
+                    conn.execute("DELETE FROM login_failures WHERE username_norm=?", (username_norm,))
+                else:
+                    remain = int(until - now) + 1
+                    raise ProtocolError(
+                        ERR.ACCOUNT_LOCKED,
+                        f"Tài khoản tạm khóa do nhập sai nhiều lần. Thử lại sau {remain} giây",
+                    )
 
     def _record_failure(self, username: str, ip_addr: str) -> None:
-        key = (username.lower(), ip_addr)
         now = time.time()
-        with self._attempt_lock:
-            ip_q = self._failed_attempts_by_ip.setdefault(ip_addr, deque())
-            while ip_q and now - ip_q[0] > LOGIN_WINDOW_SEC:
-                ip_q.popleft()
-            ip_q.append(now)
-            if len(ip_q) >= MAX_LOGIN_ATTEMPTS_PER_IP:
-                self._locked_ips_until[ip_addr] = now + LOGIN_LOCKOUT_SEC
-            dq = self._failed_attempts.setdefault(key, deque())
-            while dq and now - dq[0] > LOGIN_WINDOW_SEC:
-                dq.popleft()
-            dq.append(now)
-            if len(dq) >= MAX_LOGIN_ATTEMPTS:
-                self._locked_until[key] = now + LOGIN_LOCKOUT_SEC
-                dq.clear()
-                logger.warning("Khóa tạm đăng nhập username=%s ip=%s trong %ds", username, ip_addr, LOGIN_LOCKOUT_SEC)
+        username_norm = username.lower()
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM login_failures WHERE failed_at < ?", (now - LOGIN_WINDOW_SEC,))
+            conn.execute(
+                "INSERT INTO login_failures (username_norm, ip_addr, failed_at) VALUES (?, ?, ?)",
+                (username_norm, ip_addr, now),
+            )
+            user_failures = conn.execute(
+                "SELECT COUNT(*) FROM login_failures WHERE username_norm=?",
+                (username_norm,),
+            ).fetchone()[0]
+            if user_failures >= MAX_LOGIN_ATTEMPTS:
+                conn.execute(
+                    """INSERT INTO login_lockouts (scope, scope_key, locked_until) VALUES ('user', ?, ?)
+                       ON CONFLICT(scope, scope_key) DO UPDATE SET locked_until=excluded.locked_until""",
+                    (username_norm, now + LOGIN_LOCKOUT_SEC),
+                )
+                conn.execute("DELETE FROM login_failures WHERE username_norm=?", (username_norm,))
+                logger.warning(
+                    "Khóa tạm đăng nhập username=%s ip=%s trong %ds",
+                    username, ip_addr, LOGIN_LOCKOUT_SEC,
+                )
 
     def _clear_failures(self, username: str, ip_addr: str) -> None:
-        key = (username.lower(), ip_addr)
-        with self._attempt_lock:
-            self._failed_attempts.pop(key, None)
-            self._locked_until.pop(key, None)
+        username_norm = username.lower()
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM login_failures WHERE username_norm=?", (username_norm,))
+            conn.execute(
+                "DELETE FROM login_lockouts WHERE scope='user' AND scope_key=?",
+                (username_norm,),
+            )
 
     def login(self, data: dict[str, Any], conn_id: str, ip_addr: str) -> tuple[dict[str, Any], str | None]:
         """Xác thực tài khoản và tạo phiên mới. Trả về (response_data, kicked_conn_id)."""
@@ -178,16 +222,17 @@ class UserService:
         if not username or not password:
             raise ProtocolError(ERR.INVALID_PARAM, "Vui lòng nhập tên đăng nhập và mật khẩu")
 
-        self._check_lockout(username, ip_addr)
+        self._check_lockout(username)
 
         user = self.db.query_one(
             """
             SELECT u.*, r.code AS role_code, r.name AS role_name
             FROM users u
             JOIN roles r ON r.id = u.role_id
-            WHERE u.username = ?
+            LEFT JOIN students st ON st.user_id = u.id
+            WHERE u.username = ? OR LOWER(st.student_code) = LOWER(?)
             """,
-            (username,),
+            (username, username),
         )
         if not user:
             # Chạy băm giả để không tiết lộ tên tài khoản qua độ trễ.
@@ -220,6 +265,16 @@ class UserService:
             raise ProtocolError(ERR.FORBIDDEN, "Tài khoản đã bị khóa")
 
         self._clear_failures(username, ip_addr)
+        must_change = bool(user.get("must_change_password", 0)) or verify_password(
+            "123456", user["password_hash"]
+        )
+        if must_change and not user.get("must_change_password", 0):
+            self.db.execute(
+                "UPDATE users SET must_change_password=1 WHERE id=?",
+                (user["id"],),
+            )
+        user = dict(user)
+        user["must_change_password"] = 1 if must_change else 0
         sess, kicked_conn_id = self.sessions.create_session(user, conn_id, ip_addr)
         self.write_audit(sess.user_id, sess.username, ip_addr, "LOGIN_SUCCESS", "user", str(sess.user_id), "Đăng nhập thành công")
 
@@ -238,7 +293,7 @@ class UserService:
                     **profile,
                 },
                 "server_time": now_iso(),
-                "must_change_password": verify_password("123456", user["password_hash"]),
+                "must_change_password": bool(sess.must_change_password),
             },
             kicked_conn_id,
         )
@@ -258,6 +313,7 @@ class UserService:
         if not user or not user["is_active"]:
             self.sessions.invalidate_token(token)
             raise ProtocolError(ERR.FORBIDDEN, "Tài khoản không còn hoạt động")
+        sess.must_change_password = bool(user.get("must_change_password", 0))
         profile = self._get_profile(sess.user_id, sess.role)
         return {
             "token": sess.token,
@@ -272,7 +328,7 @@ class UserService:
                 **profile,
             },
             "server_time": now_iso(),
-            "must_change_password": verify_password("123456", user["password_hash"]),
+            "must_change_password": bool(sess.must_change_password),
         }
 
     def logout(self, token: str | None, ip_addr: str) -> dict[str, Any]:
@@ -294,7 +350,12 @@ class UserService:
         if not user or not verify_password(old_pw, user["password_hash"]):
             raise ProtocolError(ERR.INVALID_CREDENTIALS, "Mật khẩu cũ không đúng")
         new_hash = hash_password(new_pw)
-        self.db.execute("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", (new_hash, now_iso(), sess.user_id))
+        self.db.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
+            (new_hash, now_iso(), sess.user_id),
+        )
+        self.sessions.set_must_change_password(sess.user_id, False)
+        sess.must_change_password = False
         self.write_audit(sess.user_id, sess.username, ip_addr, "CHANGE_PASSWORD", "user", str(sess.user_id), "Đổi mật khẩu")
         return {"changed": True}
 
@@ -305,6 +366,12 @@ class UserService:
         if role_code == ROLE_GIANG_VIEN:
             row = self.db.query_one("SELECT lecturer_code, department, faculty FROM lecturers WHERE user_id = ?", (user_id,))
             return row or {}
+        if role_code == ROLE_TRUONG_KHOA:
+            row = self.db.query_one(
+                "SELECT group_concat(faculty, ', ') AS faculty_scope FROM head_faculty_scopes WHERE user_id=?",
+                (user_id,),
+            )
+            return {"faculty_scope": row["faculty_scope"] or ""} if row else {"faculty_scope": ""}
         return {}
 
     def list_users(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -343,7 +410,8 @@ class UserService:
             SELECT u.id, u.username, u.full_name, u.email, u.is_head_of_dept, u.is_active,
                    u.created_at, r.code AS role, r.name AS role_name,
                    s.student_code, s.class_name, s.faculty AS student_faculty,
-                   l.lecturer_code, l.department, l.faculty AS lecturer_faculty
+                   l.lecturer_code, l.department, l.faculty AS lecturer_faculty,
+                   (SELECT group_concat(faculty, ', ') FROM head_faculty_scopes WHERE user_id=u.id) AS faculty_scope
             FROM users u
             JOIN roles r ON r.id = u.role_id
             LEFT JOIN students s ON s.user_id = u.id
@@ -363,6 +431,10 @@ class UserService:
         email = str(data.get("email", "")).strip()
         role_code = str(data.get("role", ROLE_SINH_VIEN)).strip().upper()
         is_head = 1 if data.get("is_head_of_dept") else 0
+        faculty_scopes = self._normalize_faculty_scopes(data.get("faculty_scope", ""))
+
+        if actor.role == ROLE_DAO_TAO and role_code not in (ROLE_GIANG_VIEN, ROLE_SINH_VIEN):
+            raise ProtocolError(ERR.FORBIDDEN, "Phòng Đào tạo chỉ được tạo tài khoản Giảng viên hoặc Sinh viên")
 
         if not username or not full_name:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu username hoặc họ tên")
@@ -370,21 +442,25 @@ class UserService:
         role = self.db.query_one("SELECT id, code FROM roles WHERE code = ?", (role_code,))
         if not role:
             raise ProtocolError(ERR.INVALID_PARAM, f"Vai trò không tồn tại: {role_code}")
+        if role_code == ROLE_TRUONG_KHOA and not faculty_scopes:
+            raise ProtocolError(ERR.INVALID_PARAM, "Phải gán ít nhất một Khoa cho Trưởng Khoa")
 
         existing = self.db.query_one("SELECT id FROM users WHERE username = ?", (username,))
         if existing:
             raise ProtocolError(ERR.INVALID_PARAM, f"Tên đăng nhập '{username}' đã tồn tại")
 
         pw_hash = hash_password(password)
+        must_change = 1 if password == "123456" else 0
         now = now_iso()
 
         with self.db.transaction() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO users (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                INSERT INTO users (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active,
+                                   must_change_password, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                 """,
-                (username, pw_hash, full_name, email, role["id"], is_head, now, now),
+                (username, pw_hash, full_name, email, role["id"], is_head, must_change, now, now),
             )
             uid = cur.lastrowid
             if role_code == ROLE_SINH_VIEN:
@@ -398,6 +474,11 @@ class UserService:
                 conn.execute(
                     "INSERT INTO lecturers (user_id, lecturer_code, department, faculty) VALUES (?, ?, ?, ?)",
                     (uid, lc, str(data.get("department", "")).strip(), str(data.get("faculty", "")).strip()),
+                )
+            elif role_code == ROLE_TRUONG_KHOA:
+                conn.executemany(
+                    "INSERT INTO head_faculty_scopes (user_id, faculty) VALUES (?, ?)",
+                    [(uid, faculty) for faculty in faculty_scopes],
                 )
 
         self.write_audit(actor.user_id, actor.username, ip_addr, "USER_CREATE", "user", str(uid), f"Tạo {username} ({role_code})")
@@ -413,6 +494,8 @@ class UserService:
         )
         if not user:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy tài khoản")
+        if actor.role == ROLE_DAO_TAO and user["role_code"] not in (ROLE_GIANG_VIEN, ROLE_SINH_VIEN):
+            raise ProtocolError(ERR.FORBIDDEN, "Phòng Đào tạo chỉ được chỉnh sửa tài khoản Giảng viên hoặc Sinh viên")
 
         full_name = str(data.get("full_name", user["full_name"])).strip()
         email = str(data.get("email", user["email"])).strip()
@@ -428,7 +511,8 @@ class UserService:
             if reset_pw:
                 pw_hash = hash_password(reset_pw)
                 conn.execute(
-                    "UPDATE users SET full_name=?, email=?, is_active=?, is_head_of_dept=?, password_hash=?, updated_at=? WHERE id=?",
+                    "UPDATE users SET full_name=?, email=?, is_active=?, is_head_of_dept=?, password_hash=?, "
+                    "must_change_password=1, updated_at=? WHERE id=?",
                     (full_name, email, is_active, is_head, pw_hash, now, uid),
                 )
             else:
@@ -439,7 +523,8 @@ class UserService:
             if user["role_code"] == ROLE_SINH_VIEN:
                 sc = str(data.get("student_code") or user["username"]).strip()
                 cn = str(data.get("class_name", "")).strip()
-                fac = str(data.get("faculty", "")).strip()
+                faculty = self.db.query_one("SELECT faculty FROM students WHERE user_id=?", (uid,))
+                fac = str(data["faculty"]).strip() if "faculty" in data else (faculty["faculty"] if faculty else "")
                 conn.execute(
                     """
                     INSERT INTO students (user_id, student_code, class_name, faculty)
@@ -452,7 +537,8 @@ class UserService:
             elif user["role_code"] == ROLE_GIANG_VIEN:
                 lc = str(data.get("lecturer_code") or user["username"]).strip()
                 dep = str(data.get("department", "")).strip()
-                fac = str(data.get("faculty", "")).strip()
+                faculty = self.db.query_one("SELECT faculty FROM lecturers WHERE user_id=?", (uid,))
+                fac = str(data["faculty"]).strip() if "faculty" in data else (faculty["faculty"] if faculty else "")
                 conn.execute(
                     """
                     INSERT INTO lecturers (user_id, lecturer_code, department, faculty)
@@ -462,11 +548,30 @@ class UserService:
                     """,
                     (uid, lc, dep, fac),
                 )
+            elif user["role_code"] == ROLE_TRUONG_KHOA and "faculty_scope" in data:
+                faculty_scopes = self._normalize_faculty_scopes(data["faculty_scope"])
+                conn.execute("DELETE FROM head_faculty_scopes WHERE user_id=?", (uid,))
+                conn.executemany(
+                    "INSERT INTO head_faculty_scopes (user_id, faculty) VALUES (?, ?)",
+                    [(uid, faculty) for faculty in faculty_scopes],
+                )
 
         if is_active == 0:
             self.sessions.invalidate_user(uid)
+        elif reset_pw:
+            self.sessions.set_must_change_password(uid, True)
         self.write_audit(actor.user_id, actor.username, ip_addr, "USER_UPDATE", "user", str(uid), f"Cập nhật {user['username']}")
         return {"updated": True, "user_id": uid}
+
+    @staticmethod
+    def _normalize_faculty_scopes(value: Any) -> list[str]:
+        if isinstance(value, str):
+            values = value.split(",")
+        elif isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+            values = value
+        else:
+            raise ProtocolError(ERR.INVALID_PARAM, "Phạm vi Khoa phải là danh sách tên Khoa")
+        return list(dict.fromkeys(str(faculty).strip() for faculty in values if str(faculty).strip()))
 
     def delete_user(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         uid = int(data.get("user_id", 0))
@@ -480,6 +585,8 @@ class UserService:
         )
         if not user:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy tài khoản")
+        if actor.role == ROLE_DAO_TAO and user["role_code"] not in (ROLE_GIANG_VIEN, ROLE_SINH_VIEN):
+            raise ProtocolError(ERR.FORBIDDEN, "Phòng Đào tạo chỉ được xóa tài khoản Giảng viên hoặc Sinh viên")
         if user["role_code"] == ROLE_ADMIN:
             self._ensure_another_active_admin(uid)
         self.sessions.invalidate_user(uid)
@@ -508,10 +615,13 @@ class UserService:
         if user["role_code"] == ROLE_ADMIN and new_role != ROLE_ADMIN:
             self._ensure_another_active_admin(uid)
 
-        self.db.execute(
-            "UPDATE users SET role_id = ?, is_head_of_dept = ?, updated_at = ? WHERE id = ?",
-            (role["id"], is_head, now_iso(), uid),
-        )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET role_id = ?, is_head_of_dept = ?, updated_at = ? WHERE id = ?",
+                (role["id"], is_head, now_iso(), uid),
+            )
+            if new_role != ROLE_TRUONG_KHOA:
+                conn.execute("DELETE FROM head_faculty_scopes WHERE user_id=?", (uid,))
         self.sessions.invalidate_user(uid)
         self.write_audit(
             actor.user_id,
@@ -600,8 +710,9 @@ class UserService:
 
                 cur = conn.execute(
                     """
-                    INSERT INTO users (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+                    INSERT INTO users (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active,
+                                       must_change_password, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 0, 1, 1, ?, ?)
                     """,
                     (username, pw_hash, full_name, email, role["id"], now, now),
                 )
@@ -620,5 +731,91 @@ class UserService:
             "students",
             str(imported),
             f"Nhập {imported} sinh viên, {len(errors)} lỗi",
+        )
+        return {"imported": imported, "error_count": len(errors), "errors": errors[:100]}
+
+    def import_lecturers_from_file(self, file_path: Path, actor_id: int, default_password: str = "123456") -> dict[str, Any]:
+        """Nhập hàng loạt giảng viên từ file CSV hoặc XLSX gửi qua socket."""
+        ext = file_path.suffix.lower()
+        rows: list[tuple[int, list[str]]] = []
+        if ext == ".csv":
+            with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
+                reader = csv.reader(f)
+                for idx, r in enumerate(reader, start=1):
+                    rows.append((idx, [c.strip() for c in r]))
+        elif ext == ".xlsx":
+            wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+            ws = wb.active
+            for idx, r in enumerate(ws.iter_rows(values_only=True), start=1):
+                rows.append((idx, [str(c).strip() if c is not None else "" for c in r]))
+            wb.close()
+        else:
+            raise ProtocolError(ERR.FILE_BAD_FORMAT, "Chỉ hỗ trợ nhập danh sách giảng viên từ .csv hoặc .xlsx")
+
+        role = self.db.query_one("SELECT id FROM roles WHERE code = ?", (ROLE_GIANG_VIEN,))
+        if not role:
+            raise ProtocolError(ERR.SERVER_ERROR, "Thiếu vai trò GIANG_VIEN trong CSDL")
+
+        pw_hash = hash_password(default_password)
+        imported = 0
+        errors: list[str] = []
+        now = now_iso()
+
+        with self.db.transaction() as conn:
+            for line_no, cols in rows:
+                if not any(cols):
+                    continue
+                first = cols[0].lower()
+                if line_no == 1 and any(k in first for k in ("stt", "mã", "ma_gv", "username", "lecturer")):
+                    continue
+                if len(cols) >= 5 and cols[0].isdigit():
+                    lecturer_code = cols[1]
+                    full_name = cols[2]
+                    department = cols[3]
+                    faculty = cols[4]
+                    email = cols[5] if len(cols) > 5 else ""
+                elif len(cols) >= 2:
+                    lecturer_code = cols[0]
+                    full_name = cols[1]
+                    department = cols[2] if len(cols) > 2 else ""
+                    faculty = cols[3] if len(cols) > 3 else ""
+                    email = cols[4] if len(cols) > 4 else ""
+                else:
+                    errors.append(f"Dòng {line_no}: thiếu cột dữ liệu")
+                    continue
+
+                if not lecturer_code or not full_name:
+                    errors.append(f"Dòng {line_no}: thiếu mã giảng viên hoặc họ tên")
+                    continue
+
+                username = lecturer_code.lower()
+                dup = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+                if dup:
+                    errors.append(f"Dòng {line_no}: tài khoản '{username}' đã tồn tại")
+                    continue
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO users (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active,
+                                       must_change_password, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 0, 1, 1, ?, ?)
+                    """,
+                    (username, pw_hash, full_name, email, role["id"], now, now),
+                )
+                uid = cur.lastrowid
+                conn.execute(
+                    "INSERT INTO lecturers (user_id, lecturer_code, department, faculty) VALUES (?, ?, ?, ?)",
+                    (uid, lecturer_code, department, faculty),
+                )
+                imported += 1
+
+        self.write_audit(
+            actor_id,
+            "",
+            "socket",
+            "LECTURER_IMPORT_FILE",
+            "lecturers",
+            str(imported),
+            f"Nhập {imported} giảng viên, {len(errors)} lỗi",
         )
         return {"imported": imported, "error_count": len(errors), "errors": errors[:100]}

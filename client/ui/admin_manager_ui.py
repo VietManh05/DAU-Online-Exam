@@ -1,15 +1,31 @@
-"""Giao diện quản trị: Admin (tài khoản/phân quyền), Đào tạo (học phần/kế hoạch/phòng) và Khảo thí (bàn giao/mã đề/công bố)."""
+"""Giao diện Quản trị (Tài khoản & Client-Server), Đào tạo (Quản lý GV/SV + Excel) và Phòng Khảo thí."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Any
 
-from common.constants import ALL_ROLES, ROLE_GIAM_THI, ROLE_SINH_VIEN
+from common.constants import (
+    ALL_ROLES,
+    ROLE_GIAM_THI,
+    ROLE_GIANG_VIEN,
+    ROLE_SINH_VIEN,
+    ROLE_TRUONG_KHOA,
+)
 from common.protocol import ACTIONS
 from client.socket_client import SocketClient
-from client.ui.helpers import format_err, run_async
+from client.ui.helpers import (
+    BG_APP,
+    BG_HEADER,
+    BG_SURFACE,
+    BORDER_COLOR,
+    build_treeview,
+    format_err,
+    make_button,
+    run_async,
+)
 
 
 class AdminUsersFrame(ttk.Frame):
@@ -23,45 +39,44 @@ class AdminUsersFrame(ttk.Frame):
         self.refresh()
 
     def _build_ui(self) -> None:
-        bar = tk.Frame(self, pady=6, padx=8)
+        bar = tk.Frame(self, bg=BG_APP, padx=10, pady=8)
         bar.pack(fill=tk.X)
 
-        tk.Label(bar, text="Tìm kiếm:").pack(side=tk.LEFT)
+        tk.Label(bar, text="Tìm kiếm:", bg=BG_APP).pack(side=tk.LEFT)
         self.var_kw = tk.StringVar()
-        ttk.Entry(bar, textvariable=self.var_kw, width=22).pack(side=tk.LEFT, padx=(4, 10))
+        ent_kw = ttk.Entry(bar, textvariable=self.var_kw, width=22)
+        ent_kw.pack(side=tk.LEFT, padx=(4, 10))
+        ent_kw.bind("<Return>", lambda *_: self.refresh())
 
-        tk.Label(bar, text="Vai trò:").pack(side=tk.LEFT)
+        tk.Label(bar, text="Vai trò:", bg=BG_APP).pack(side=tk.LEFT)
         self.var_role = tk.StringVar(value="")
         cb = ttk.Combobox(bar, textvariable=self.var_role, values=[""] + list(ALL_ROLES), width=14, state="readonly")
-        cb.pack(side=tk.LEFT, padx=(4, 10))
+        cb.pack(side=tk.LEFT, padx=(4, 6))
+        cb.bind("<<ComboboxSelected>>", lambda *_: self.refresh())
 
-        ttk.Button(bar, text="Lọc / Tải lại", command=self.refresh).pack(side=tk.LEFT, padx=2)
-        ttk.Button(bar, text="+ Thêm tài khoản", command=self._open_create_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="Sửa / Khóa TK", command=self._open_edit_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="Gán vai trò", command=self._open_role_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="Xóa TK", command=self._delete_selected).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="Nhập SV từ CSV/XLSX", command=self._import_students_file).pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "↻", self.refresh, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 10))
 
-        cols = ("id", "username", "full_name", "role", "active", "code", "class_dept", "email")
-        self.tree = ttk.Treeview(self, columns=cols, show="headings")
-        hdrs = {
-            "id": ("ID", 45),
-            "username": ("Tài khoản", 110),
-            "full_name": ("Họ tên", 190),
-            "role": ("Vai trò", 105),
-            "active": ("Hoạt động", 80),
-            "code": ("Mã SV/GV", 110),
-            "class_dept": ("Lớp / Bộ môn", 130),
-            "email": ("Email", 170),
-        }
-        for c, (t, w) in hdrs.items():
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w, anchor=tk.W)
+        make_button(bar, "Nhập SV", self._import_students_file, variant="primary").pack(side=tk.RIGHT, padx=(4, 0))
+        make_button(bar, "Xóa", self._delete_selected, variant="danger").pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "Sửa", self._open_edit_dialog).pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "+ Thêm", self._open_create_dialog, variant="success").pack(side=tk.RIGHT, padx=4)
 
-        sc = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sc.set)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=(0, 8))
-        sc.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=(0, 8))
+        self.tree = build_treeview(
+            self,
+            [
+                ("id", "ID", 45),
+                ("username", "Tài khoản", 110),
+                ("full_name", "Họ tên", 190),
+                ("role", "Vai trò", 110),
+                ("active", "Trạng thái", 85),
+                ("code", "Mã SV/GV", 110),
+                ("class_dept", "Lớp / Bộ môn", 130),
+                ("email", "Email", 170),
+            ],
+            padx=10,
+            pady=(0, 10),
+        )
+        self.tree.bind("<Double-1>", lambda *_: self._open_edit_dialog())
 
     def refresh(self) -> None:
         kw = self.var_kw.get().strip()
@@ -88,7 +103,7 @@ class AdminUsersFrame(ttk.Frame):
                     u["username"],
                     u["full_name"],
                     u["role"],
-                    "Mở" if u.get("is_active") else "Khóa",
+                    "Hoạt động" if u.get("is_active") else "Đã khóa",
                     code,
                     cls,
                     u.get("email", ""),
@@ -104,127 +119,156 @@ class AdminUsersFrame(ttk.Frame):
         return next((u for u in self._users if u["id"] == uid), None)
 
     def _open_create_dialog(self) -> None:
-        dlg = tk.Toplevel(self)
-        dlg.title("Thêm tài khoản mới")
-        dlg.geometry("420x360")
-        dlg.grab_set()
-
-        fields = {}
-        for idx, (lbl, key, default) in enumerate([
-            ("Tên đăng nhập:", "username", ""),
-            ("Mật khẩu:", "password", "123456"),
-            ("Họ và tên:", "full_name", ""),
-            ("Email:", "email", ""),
-            ("Mã SV/GV:", "code", ""),
-            ("Lớp / Bộ môn:", "class_dept", ""),
-        ]):
-            tk.Label(dlg, text=lbl).grid(row=idx, column=0, sticky=tk.W, padx=12, pady=6)
-            v = tk.StringVar(value=default)
-            ttk.Entry(dlg, textvariable=v, width=30).grid(row=idx, column=1, padx=8, pady=6)
-            fields[key] = v
-
-        tk.Label(dlg, text="Vai trò:").grid(row=6, column=0, sticky=tk.W, padx=12, pady=6)
-        v_role = tk.StringVar(value=ROLE_SINH_VIEN)
-        ttk.Combobox(dlg, textvariable=v_role, values=list(ALL_ROLES), state="readonly", width=27).grid(row=6, column=1, padx=8, pady=6)
-
-        v_head = tk.BooleanVar(value=False)
-
-        def _submit() -> None:
-            payload = {
-                "username": fields["username"].get().strip(),
-                "password": fields["password"].get(),
-                "full_name": fields["full_name"].get().strip(),
-                "email": fields["email"].get().strip(),
-                "role": v_role.get(),
-                "student_code": fields["code"].get().strip(),
-                "lecturer_code": fields["code"].get().strip(),
-                "class_name": fields["class_dept"].get().strip(),
-                "department": fields["class_dept"].get().strip(),
-            }
-            run_async(
-                dlg,
-                lambda: self.client.request(ACTIONS.USER_CREATE, payload),
-                lambda _: (dlg.destroy(), self.refresh()),
-                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
-            )
-
-        ttk.Button(dlg, text="Tạo tài khoản", command=_submit).grid(row=8, column=1, sticky=tk.E, padx=10, pady=14)
+        self._open_user_dialog(None)
 
     def _open_edit_dialog(self) -> None:
         u = self._selected_user()
-        if not u:
-            return
+        if u:
+            self._open_user_dialog(u)
+
+    def _open_user_dialog(self, u: dict[str, Any] | None) -> None:
+        is_edit = u is not None
         dlg = tk.Toplevel(self)
-        dlg.title(f"Cập nhật: {u['username']}")
-        dlg.geometry("420x340")
+        dlg.title(f"Cập nhật: {u['username']}" if is_edit else "Thêm tài khoản mới")
+        dlg.geometry("450x420")
         dlg.grab_set()
 
-        v_name = tk.StringVar(value=u["full_name"])
-        v_email = tk.StringVar(value=u.get("email", ""))
-        v_code = tk.StringVar(value=u.get("student_code") or u.get("lecturer_code") or "")
-        v_cls = tk.StringVar(value=u.get("class_name") or u.get("department") or "")
-        v_pw = tk.StringVar(value="")
-        v_active = tk.BooleanVar(value=bool(u.get("is_active", 1)))
+        v_username = tk.StringVar(value=u["username"] if is_edit else "")
+        v_password = tk.StringVar(value="" if is_edit else "123456")
+        v_name = tk.StringVar(value=u["full_name"] if is_edit else "")
+        v_email = tk.StringVar(value=u.get("email", "") if is_edit else "")
+        v_role = tk.StringVar(value=u["role"] if is_edit else ROLE_SINH_VIEN)
+        v_code = tk.StringVar(value=(u.get("student_code") or u.get("lecturer_code") or "") if is_edit else "")
+        v_cls = tk.StringVar(value=(u.get("class_name") or u.get("department") or "") if is_edit else "")
+        v_faculty = tk.StringVar(value=(u.get("student_faculty") or u.get("lecturer_faculty") or "") if is_edit else "")
+        v_faculty_scope = tk.StringVar(value=(u.get("faculty_scope") or "") if is_edit else "")
+        v_active = tk.BooleanVar(value=bool(u.get("is_active", 1)) if is_edit else True)
 
-        for idx, (lbl, var) in enumerate([
-            ("Họ và tên:", v_name),
-            ("Email:", v_email),
-            ("Mã SV/GV:", v_code),
-            ("Lớp / Bộ môn:", v_cls),
-            ("Đặt lại mật khẩu:", v_pw),
-        ]):
-            tk.Label(dlg, text=lbl).grid(row=idx, column=0, sticky=tk.W, padx=12, pady=6)
-            ttk.Entry(dlg, textvariable=var, width=30).grid(row=idx, column=1, padx=8, pady=6)
+        form = tk.Frame(dlg, padx=14, pady=10)
+        form.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Checkbutton(dlg, text="Tài khoản đang hoạt động (bỏ chọn để khóa)", variable=v_active).grid(
-            row=5, column=1, sticky=tk.W, padx=8, pady=6
-        )
+        row = 0
+        if not is_edit:
+            tk.Label(form, text="Tên đăng nhập:").grid(row=row, column=0, sticky=tk.W, pady=5)
+            ttk.Entry(form, textvariable=v_username, width=30).grid(row=row, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+            row += 1
+
+        tk.Label(form, text="Họ và tên:").grid(row=row, column=0, sticky=tk.W, pady=5)
+        ttk.Entry(form, textvariable=v_name, width=30).grid(row=row, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+        row += 1
+
+        tk.Label(form, text="Email:").grid(row=row, column=0, sticky=tk.W, pady=5)
+        ttk.Entry(form, textvariable=v_email, width=30).grid(row=row, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+        row += 1
+
+        tk.Label(form, text="Vai trò:").grid(row=row, column=0, sticky=tk.W, pady=5)
+        cb_role = ttk.Combobox(form, textvariable=v_role, values=list(ALL_ROLES), state="readonly", width=27)
+        cb_role.grid(row=row, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+        row += 1
+
+        pw_label = "Đặt lại mật khẩu:" if is_edit else "Mật khẩu:"
+        tk.Label(form, text=pw_label).grid(row=row, column=0, sticky=tk.W, pady=5)
+        ttk.Entry(form, textvariable=v_password, width=30).grid(row=row, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+        row += 1
+
+        extra_frame = tk.Frame(form)
+        extra_frame.grid(row=row, column=0, columnspan=2, sticky=tk.EW, pady=4)
+        extra_frame.grid_columnconfigure(1, weight=1)
+        row += 1
+
+        lbl_code = tk.Label(extra_frame, text="Mã SV/GV:")
+        ent_code = ttk.Entry(extra_frame, textvariable=v_code, width=30)
+        lbl_cls = tk.Label(extra_frame, text="Lớp / Bộ môn:")
+        ent_cls = ttk.Entry(extra_frame, textvariable=v_cls, width=30)
+        lbl_fac = tk.Label(extra_frame, text="Khoa:")
+        ent_fac = ttk.Entry(extra_frame, textvariable=v_faculty, width=30)
+        lbl_scope = tk.Label(extra_frame, text="Khoa phụ trách:")
+        ent_scope = ttk.Entry(extra_frame, textvariable=v_faculty_scope, width=30)
+
+        def _sync_role_fields(*_: Any) -> None:
+            for w in extra_frame.winfo_children():
+                w.grid_forget()
+            role = v_role.get()
+            if role in (ROLE_SINH_VIEN, ROLE_GIANG_VIEN):
+                lbl_code.configure(text="Số báo danh / Mã SV:" if role == ROLE_SINH_VIEN else "Mã giảng viên:")
+                lbl_cls.configure(text="Lớp:" if role == ROLE_SINH_VIEN else "Bộ môn:")
+                lbl_code.grid(row=0, column=0, sticky=tk.W, pady=4)
+                ent_code.grid(row=0, column=1, sticky=tk.EW, padx=(8, 0), pady=4)
+                lbl_cls.grid(row=1, column=0, sticky=tk.W, pady=4)
+                ent_cls.grid(row=1, column=1, sticky=tk.EW, padx=(8, 0), pady=4)
+                lbl_fac.grid(row=2, column=0, sticky=tk.W, pady=4)
+                ent_fac.grid(row=2, column=1, sticky=tk.EW, padx=(8, 0), pady=4)
+            elif role == ROLE_TRUONG_KHOA:
+                lbl_scope.grid(row=0, column=0, sticky=tk.W, pady=4)
+                ent_scope.grid(row=0, column=1, sticky=tk.EW, padx=(8, 0), pady=4)
+
+        cb_role.bind("<<ComboboxSelected>>", _sync_role_fields)
+        _sync_role_fields()
+
+        if is_edit:
+            ttk.Checkbutton(form, text="Tài khoản đang hoạt động (bỏ chọn để khóa)", variable=v_active).grid(
+                row=row, column=1, sticky=tk.W, padx=(8, 0), pady=6
+            )
+            row += 1
+
+        form.grid_columnconfigure(1, weight=1)
 
         def _save() -> None:
-            payload = {
-                "user_id": u["id"],
-                "full_name": v_name.get().strip(),
-                "email": v_email.get().strip(),
-                "is_active": v_active.get(),
-                "new_password": v_pw.get().strip(),
-                "student_code": v_code.get().strip(),
-                "lecturer_code": v_code.get().strip(),
-                "class_name": v_cls.get().strip(),
-                "department": v_cls.get().strip(),
-            }
-            run_async(
-                dlg,
-                lambda: self.client.request(ACTIONS.USER_UPDATE, payload),
-                lambda _: (dlg.destroy(), self.refresh()),
-                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
-            )
+            new_role = v_role.get()
+            if not is_edit:
+                payload = {
+                    "username": v_username.get().strip(),
+                    "password": v_password.get(),
+                    "full_name": v_name.get().strip(),
+                    "email": v_email.get().strip(),
+                    "role": new_role,
+                    "student_code": v_code.get().strip(),
+                    "lecturer_code": v_code.get().strip(),
+                    "class_name": v_cls.get().strip(),
+                    "department": v_cls.get().strip(),
+                    "faculty": v_faculty.get().strip(),
+                    "faculty_scope": v_faculty_scope.get().strip(),
+                }
+                run_async(
+                    dlg,
+                    lambda: self.client.request(ACTIONS.USER_CREATE, payload),
+                    lambda _: (dlg.destroy(), self.refresh()),
+                    lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+                )
+            else:
+                assert u is not None
+                payload = {
+                    "user_id": u["id"],
+                    "full_name": v_name.get().strip(),
+                    "email": v_email.get().strip(),
+                    "is_active": v_active.get(),
+                    "new_password": v_password.get().strip(),
+                    "student_code": v_code.get().strip(),
+                    "lecturer_code": v_code.get().strip(),
+                    "class_name": v_cls.get().strip(),
+                    "department": v_cls.get().strip(),
+                    "faculty": v_faculty.get().strip(),
+                    "faculty_scope": v_faculty_scope.get().strip(),
+                }
 
-        ttk.Button(dlg, text="Lưu thay đổi", command=_save).grid(row=6, column=1, sticky=tk.E, padx=10, pady=12)
+                def _work() -> dict[str, Any]:
+                    if new_role != u["role"]:
+                        self.client.request(
+                            ACTIONS.ROLE_ASSIGN,
+                            {"user_id": u["id"], "role": new_role, "is_head_of_dept": False},
+                        )
+                    return self.client.request(ACTIONS.USER_UPDATE, payload)
 
-    def _open_role_dialog(self) -> None:
-        u = self._selected_user()
-        if not u:
-            return
-        dlg = tk.Toplevel(self)
-        dlg.title(f"Phân quyền: {u['username']}")
-        dlg.geometry("360x180")
-        dlg.grab_set()
+                run_async(
+                    dlg,
+                    _work,
+                    lambda _: (dlg.destroy(), self.refresh()),
+                    lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+                )
 
-        v_role = tk.StringVar(value=u["role"])
-        tk.Label(dlg, text="Vai trò mới:").pack(anchor=tk.W, padx=14, pady=(12, 4))
-        ttk.Combobox(dlg, textvariable=v_role, values=list(ALL_ROLES), state="readonly", width=26).pack(padx=14, anchor=tk.W)
-
-        def _ok() -> None:
-            run_async(
-                dlg,
-                lambda: self.client.request(ACTIONS.ROLE_ASSIGN, {
-                    "user_id": u["id"], "role": v_role.get(), "is_head_of_dept": False
-                }),
-                lambda _: (dlg.destroy(), self.refresh()),
-                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
-            )
-
-        ttk.Button(dlg, text="Áp dụng", command=_ok).pack(anchor=tk.E, padx=14, pady=8)
+        ttk.Button(form, text="Lưu thay đổi" if is_edit else "Tạo tài khoản", command=_save).grid(
+            row=row, column=1, sticky=tk.E, pady=(10, 0)
+        )
 
     def _delete_selected(self) -> None:
         u = self._selected_user()
@@ -232,11 +276,7 @@ class AdminUsersFrame(ttk.Frame):
             return
         if not messagebox.askyesno("Xác nhận", f"Xóa tài khoản '{u['username']}'?"):
             return
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.USER_DELETE, {"user_id": u["id"]}),
-            lambda _: self.refresh(),
-        )
+        run_async(self, lambda: self.client.request(ACTIONS.USER_DELETE, {"user_id": u["id"]}), lambda _: self.refresh())
 
     def _import_students_file(self) -> None:
         path = filedialog.askopenfilename(
@@ -259,151 +299,504 @@ class AdminUsersFrame(ttk.Frame):
         )
 
 
-class TrainingOrganizationFrame(ttk.Frame):
-    """Màn hình cho Phòng Đào tạo: Học phần, Kế hoạch thi, Phòng/Ca thi, Thí sinh & Giám thị."""
+class ClientServerMonitorFrame(ttk.Frame):
+    """Màn hình giám sát kết nối Client - Server thời gian thực cho vai trò ADMIN."""
+
+    def __init__(self, parent: tk.Misc, client: SocketClient) -> None:
+        super().__init__(parent)
+        self.client = client
+        self._build_ui()
+        self.refresh()
+        self.after(2500, self._auto_poll)
+
+    def _build_ui(self) -> None:
+        banner = tk.Frame(self, bg=BG_HEADER, padx=14, pady=10)
+        banner.pack(fill=tk.X, padx=10, pady=(10, 6))
+
+        self.lbl_server_info = tk.Label(
+            banner,
+            text="Server TCP: Đang tải thông tin...",
+            font=("Segoe UI", 11, "bold"),
+            fg="#4ADE80",
+            bg=BG_HEADER,
+            anchor="w",
+        )
+        self.lbl_server_info.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        make_button(banner, "Làm mới", self.refresh, variant="primary").pack(side=tk.RIGHT)
+
+        self.lbl_traffic = tk.Label(
+            self,
+            text="Client đang kết nối: 0  |  Tổng gói nhận: 0  |  Tổng gói gửi: 0",
+            font=("Segoe UI", 10, "bold"),
+            fg=BG_HEADER,
+            bg=BG_APP,
+            anchor="w",
+            padx=12,
+        )
+        self.lbl_traffic.pack(fill=tk.X, pady=(0, 4))
+
+        self.tree = build_treeview(
+            self,
+            [
+                ("addr", "IP:Port Client", 160),
+                ("username", "Tài khoản", 140),
+                ("role", "Vai trò", 120),
+                ("connected_at", "Giờ kết nối", 110),
+                ("last_seen", "Hoạt động cuối", 110),
+                ("status", "Trạng thái", 140),
+                ("bytes", "Nhận / Gửi (bytes)", 160),
+            ],
+            padx=10,
+            pady=(0, 10),
+        )
+
+    def refresh(self) -> None:
+        if not self.client.is_connected:
+            return
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.CLIENT_SERVER_STATUS, {}),
+            self._render_status,
+            lambda _e: None,
+        )
+
+    def _render_status(self, res: dict[str, Any]) -> None:
+        self.lbl_server_info.configure(
+            text=f"TCP Server: {res.get('server_ip', '-')}:{res.get('port', '-')}  |  Giờ Server: {res.get('server_time', '-')}"
+        )
+        self.lbl_traffic.configure(
+            text=(
+                f"Client đang kết nối: {res.get('client_count', 0)}  |  "
+                f"Tổng gói nhận: {res.get('packets_in', 0):,}  |  "
+                f"Tổng gói gửi: {res.get('packets_out', 0):,}"
+            )
+        )
+        for it in self.tree.get_children():
+            self.tree.delete(it)
+        for c in res.get("clients", []):
+            self.tree.insert("", tk.END, values=(
+                c["addr"],
+                c["username"],
+                c["role"],
+                c["connected_at"],
+                c["last_seen"],
+                c["status"],
+                f"{c['bytes_in']:,} / {c['bytes_out']:,}",
+            ))
+
+    def _auto_poll(self) -> None:
+        try:
+            if self.winfo_ismapped():
+                self.refresh()
+            self.after(2500, self._auto_poll)
+        except tk.TclError:
+            pass
+
+
+class TrainingSubjectsFrame(ttk.Frame):
+    """Phòng Đào tạo quản lý danh mục học phần."""
 
     def __init__(self, parent: tk.Misc, client: SocketClient) -> None:
         super().__init__(parent)
         self.client = client
         self._subjects: list[dict[str, Any]] = []
-        self._plans: list[dict[str, Any]] = []
-        self._sessions: list[dict[str, Any]] = []
         self._build_ui()
-        self.refresh_all()
+        self.refresh()
 
     def _build_ui(self) -> None:
-        nb = ttk.Notebook(self)
-        nb.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
-
-        # Tab 1: Học phần
-        tab_subj = ttk.Frame(nb)
-        nb.add(tab_subj, text="Quản lý Học phần")
-
-        s_bar = tk.Frame(tab_subj, pady=6)
-        s_bar.pack(fill=tk.X, padx=6)
-        ttk.Button(s_bar, text="Tải lại", command=self._load_subjects).pack(side=tk.LEFT, padx=2)
-        ttk.Button(s_bar, text="+ Thêm học phần", command=self._add_subject).pack(side=tk.LEFT, padx=4)
-        ttk.Button(s_bar, text="Xóa học phần", command=self._delete_subject).pack(side=tk.LEFT, padx=4)
-
-        self.tree_subj = ttk.Treeview(tab_subj, columns=("id", "code", "name", "credits", "qcnt"), show="headings")
-        for c, t, w in [("id", "ID", 50), ("code", "Mã HP", 100), ("name", "Tên học phần", 260), ("credits", "Tín chỉ", 70), ("qcnt", "Số câu hỏi", 90)]:
-            self.tree_subj.heading(c, text=t)
-            self.tree_subj.column(c, width=w)
-        self.tree_subj.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
-
-        # Tab 2: Kế hoạch & Ca thi
-        tab_plan = ttk.Frame(nb)
-        nb.add(tab_plan, text="Kế hoạch, Phòng & Ca thi")
-
-        p_bar = tk.Frame(tab_plan, pady=6)
-        p_bar.pack(fill=tk.X, padx=6)
-        ttk.Button(p_bar, text="Tải lại", command=self.refresh_all).pack(side=tk.LEFT, padx=2)
-        ttk.Button(p_bar, text="Duyệt yêu cầu kỳ thi", command=self._approve_exam_request).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="Trả lại yêu cầu", command=self._return_exam_request).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="Từ chối yêu cầu kỳ thi", command=self._reject_exam_request).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="+ Lập kế hoạch thi", command=self._create_plan_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="+ Xếp phòng & Tạo ca", command=self._assign_room_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="Thêm thí sinh vào ca", command=self._import_candidates_dialog).pack(side=tk.LEFT, padx=4)
-        ttk.Button(p_bar, text="Phân công Giám thị", command=self._assign_proctor_dialog).pack(side=tk.LEFT, padx=4)
-
-        pane = ttk.PanedWindow(tab_plan, orient=tk.VERTICAL)
-        pane.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
-
-        f1 = ttk.LabelFrame(pane, text="Danh sách Kế hoạch thi")
-        pane.add(f1, weight=1)
-        self.tree_plans = ttk.Treeview(f1, columns=("id", "name", "subj", "exam", "time", "dur"), show="headings", height=5)
-        for c, t, w in [("id", "ID", 45), ("name", "Tên kế hoạch", 220), ("subj", "Học phần", 140), ("exam", "Đề gắn", 200), ("time", "Giờ dự kiến", 150), ("dur", "Phút", 60)]:
-            self.tree_plans.heading(c, text=t)
-            self.tree_plans.column(c, width=w)
-        self.tree_plans.pack(fill=tk.BOTH, expand=True)
-
-        f2 = ttk.LabelFrame(pane, text="Danh sách Phòng / Ca thi")
-        pane.add(f2, weight=1)
-        self.tree_sess = ttk.Treeview(f2, columns=("id", "name", "room", "subj", "proctor", "cand", "status", "locked"), show="headings", height=6)
-        for c, t, w in [("id", "ID", 45), ("name", "Tên ca thi", 210), ("room", "Phòng", 110), ("subj", "Học phần", 130), ("proctor", "Giám thị", 140), ("cand", "Thí sinh", 70), ("status", "Trạng thái", 90), ("locked", "Khóa", 60)]:
-            self.tree_sess.heading(c, text=t)
-            self.tree_sess.column(c, width=w)
-        self.tree_sess.pack(fill=tk.BOTH, expand=True)
-
-    def refresh_all(self) -> None:
-        self._load_subjects()
-        self._load_plans_and_sessions()
-
-    def _pick_pending_request(self, status: str, title: str, callback) -> None:
-        run_async(
+        bar = tk.Frame(self, bg=BG_APP, padx=10, pady=8)
+        bar.pack(fill=tk.X)
+        make_button(bar, "Thêm học phần", self._add_subject, variant="success").pack(side=tk.LEFT, padx=4)
+        make_button(bar, "Sửa học phần", self._edit_subject).pack(side=tk.LEFT, padx=4)
+        make_button(bar, "Xóa học phần", self._delete_subject, variant="danger").pack(side=tk.LEFT, padx=4)
+        make_button(bar, "Làm mới", self.refresh).pack(side=tk.RIGHT)
+        self.tree = build_treeview(
             self,
-            lambda: self.client.request(ACTIONS.LIST_PENDING_EXAMS, {"status": status}),
-            lambda r: self._render_pending_request_choice(r.get("items", []), title, callback),
+            [
+                ("id", "ID", 50),
+                ("code", "Mã học phần", 120),
+                ("name", "Tên học phần", 300),
+                ("credits", "Tín chỉ", 80),
+                ("questions", "Số câu hỏi", 100),
+            ],
+            padx=10,
+            pady=(0, 10),
         )
 
-    def _render_pending_request_choice(self, items: list[dict[str, Any]], title: str, callback) -> None:
-        if not items:
-            messagebox.showinfo(title, "Không có yêu cầu ở trạng thái phù hợp")
-            return
-        opts = [f"{row['id']} - {row['title']}" for row in items]
-        chosen = tk.StringVar(value=opts[0])
-        dlg = tk.Toplevel(self)
-        dlg.title(title)
-        dlg.geometry("520x150")
-        dlg.grab_set()
-        tk.Label(dlg, text="Yêu cầu:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=10)
-        ttk.Combobox(dlg, textvariable=chosen, values=opts, state="readonly", width=55).grid(row=0, column=1, padx=8, pady=10)
+    def refresh(self) -> None:
+        run_async(self, lambda: self.client.request(ACTIONS.SUBJECT_LIST, {}), self._render)
 
-        def _submit() -> None:
-            request_id = int(chosen.get().split(" - ")[0])
+    def _render(self, res: dict[str, Any]) -> None:
+        self._subjects = res.get("items", [])
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for subject in self._subjects:
+            self.tree.insert(
+                "", tk.END, iid=str(subject["id"]),
+                values=(
+                    subject["id"], subject["code"], subject["name"],
+                    subject["credits"], subject.get("question_count", 0),
+                ),
+            )
+
+    def _selected(self) -> dict[str, Any] | None:
+        selection = self.tree.selection()
+        if not selection:
+            return None
+        subject_id = int(selection[0])
+        return next((item for item in self._subjects if item["id"] == subject_id), None)
+
+    def _add_subject(self) -> None:
+        code = simpledialog.askstring("Thêm học phần", "Mã học phần:", parent=self)
+        if not code:
+            return
+        name = simpledialog.askstring("Thêm học phần", "Tên học phần:", parent=self)
+        if not name:
+            return
+        credits = simpledialog.askinteger("Thêm học phần", "Số tín chỉ:", initialvalue=3, minvalue=1, parent=self)
+        if credits is None:
+            return
+        payload = {"code": code.strip(), "name": name.strip(), "credits": credits}
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.SUBJECT_CREATE, payload),
+            lambda _: self.refresh(),
+            lambda exc: messagebox.showerror("Lỗi", format_err(exc), parent=self),
+        )
+
+    def _edit_subject(self) -> None:
+        subject = self._selected()
+        if not subject:
+            messagebox.showwarning("Chú ý", "Chọn học phần cần sửa.", parent=self)
+            return
+        code = simpledialog.askstring("Sửa học phần", "Mã học phần:", initialvalue=subject["code"], parent=self)
+        if code is None:
+            return
+        name = simpledialog.askstring("Sửa học phần", "Tên học phần:", initialvalue=subject["name"], parent=self)
+        if name is None:
+            return
+        credits = simpledialog.askinteger(
+            "Sửa học phần", "Số tín chỉ:", initialvalue=subject["credits"], minvalue=1, parent=self
+        )
+        if credits is None:
+            return
+        payload = {"subject_id": subject["id"], "code": code.strip(), "name": name.strip(), "credits": credits}
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.SUBJECT_UPDATE, payload),
+            lambda _: self.refresh(),
+            lambda exc: messagebox.showerror("Lỗi", format_err(exc), parent=self),
+        )
+
+    def _delete_subject(self) -> None:
+        subject = self._selected()
+        if not subject:
+            messagebox.showwarning("Chú ý", "Chọn học phần cần xóa.", parent=self)
+            return
+        if not messagebox.askyesno("Xác nhận", f"Xóa học phần {subject['code']} - {subject['name']}?", parent=self):
+            return
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.SUBJECT_DELETE, {"subject_id": subject["id"]}),
+            lambda _: self.refresh(),
+            lambda exc: messagebox.showerror("Lỗi", format_err(exc), parent=self),
+        )
+
+
+class TrainingAccountsFrame(ttk.Frame):
+    """Phòng Đào tạo: Quản lý tài khoản Giảng viên hoặc Sinh viên kèm file Excel mẫu cho từng module."""
+
+    def __init__(self, parent: tk.Misc, client: SocketClient, target_role: str) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.target_role = target_role
+        self._is_lecturer = target_role == ROLE_GIANG_VIEN
+        self._users: list[dict[str, Any]] = []
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        entity = "giảng viên" if self._is_lecturer else "sinh viên"
+        sample_file = "giang_vien_mau.xlsx" if self._is_lecturer else "sinh_vien_mau.xlsx"
+
+        bar = tk.Frame(self, bg=BG_APP, padx=10, pady=8)
+        bar.pack(fill=tk.X)
+
+        tk.Label(bar, text="Tìm kiếm:", bg=BG_APP).pack(side=tk.LEFT)
+        self.var_kw = tk.StringVar()
+        ent_kw = ttk.Entry(bar, textvariable=self.var_kw, width=22)
+        ent_kw.pack(side=tk.LEFT, padx=(4, 6))
+        ent_kw.bind("<Return>", lambda *_: self.refresh())
+        make_button(bar, "↻", self.refresh, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 10))
+
+        make_button(bar, f"Nhập Excel {entity}", self._import_excel, variant="primary").pack(side=tk.RIGHT, padx=(4, 0))
+        make_button(bar, "Tải Excel mẫu", lambda: self._download_sample(sample_file)).pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "Xóa", self._delete_selected, variant="danger").pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "Sửa", self._edit_selected).pack(side=tk.RIGHT, padx=4)
+        make_button(bar, f"+ Thêm {entity}", self._add_user, variant="success").pack(side=tk.RIGHT, padx=4)
+
+        code_hdr = "Mã GV" if self._is_lecturer else "Số báo danh / Mã SV"
+        dept_hdr = "Bộ môn" if self._is_lecturer else "Lớp"
+        self.tree = build_treeview(
+            self,
+            [
+                ("id", "ID", 45),
+                ("username", "Tài khoản", 110),
+                ("code", code_hdr, 125),
+                ("full_name", "Họ và tên", 200),
+                ("dept_cls", dept_hdr, 130),
+                ("faculty", "Khoa", 160),
+                ("email", "Email", 170),
+                ("active", "Trạng thái", 85),
+            ],
+            padx=10,
+            pady=(0, 10),
+        )
+        self.tree.bind("<Double-1>", lambda *_: self._edit_selected())
+
+    def refresh(self) -> None:
+        kw = self.var_kw.get().strip()
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.USER_LIST, {"keyword": kw, "role": self.target_role, "page_size": 200}),
+            self._render_users,
+        )
+
+    def _render_users(self, res: dict[str, Any]) -> None:
+        self._users = res.get("items", [])
+        for it in self.tree.get_children():
+            self.tree.delete(it)
+        for u in self._users:
+            code = u.get("lecturer_code") if self._is_lecturer else u.get("student_code")
+            dept_cls = u.get("department") if self._is_lecturer else u.get("class_name")
+            fac = u.get("lecturer_faculty") if self._is_lecturer else u.get("student_faculty")
+            self.tree.insert(
+                "",
+                tk.END,
+                iid=str(u["id"]),
+                values=(
+                    u["id"],
+                    u["username"],
+                    code or "",
+                    u["full_name"],
+                    dept_cls or "",
+                    fac or "",
+                    u.get("email", ""),
+                    "Hoạt động" if u.get("is_active") else "Đã khóa",
+                ),
+            )
+
+    def _selected(self) -> dict[str, Any] | None:
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showwarning("Chú ý", "Vui lòng chọn một tài khoản trong bảng")
+            return None
+        uid = int(sel[0])
+        return next((u for u in self._users if u["id"] == uid), None)
+
+    def _add_user(self) -> None:
+        self._open_dialog(None)
+
+    def _edit_selected(self) -> None:
+        u = self._selected()
+        if u:
+            self._open_dialog(u)
+
+    def _open_dialog(self, u: dict[str, Any] | None) -> None:
+        is_edit = u is not None
+        entity = "Giảng viên" if self._is_lecturer else "Sinh viên"
+        dlg = tk.Toplevel(self)
+        dlg.title(f"Sửa {entity}: {u['username']}" if is_edit else f"Thêm {entity} mới")
+        dlg.geometry("440x360")
+        dlg.grab_set()
+
+        v_username = tk.StringVar(value=u["username"] if is_edit else "")
+        v_password = tk.StringVar(value="" if is_edit else "123456")
+        v_name = tk.StringVar(value=u["full_name"] if is_edit else "")
+        v_code = tk.StringVar(
+            value=((u.get("lecturer_code") if self._is_lecturer else u.get("student_code")) or "") if is_edit else ""
+        )
+        v_cls = tk.StringVar(
+            value=((u.get("department") if self._is_lecturer else u.get("class_name")) or "") if is_edit else ""
+        )
+        v_faculty = tk.StringVar(
+            value=((u.get("lecturer_faculty") if self._is_lecturer else u.get("student_faculty")) or "Công nghệ thông tin") if is_edit else "Công nghệ thông tin"
+        )
+        v_email = tk.StringVar(value=u.get("email", "") if is_edit else "")
+        v_active = tk.BooleanVar(value=bool(u.get("is_active", 1)) if is_edit else True)
+
+        form = tk.Frame(dlg, padx=14, pady=10)
+        form.pack(fill=tk.BOTH, expand=True)
+
+        rows_spec = []
+        if not is_edit:
+            rows_spec.append(("Tên đăng nhập:", v_username))
+        rows_spec.extend([
+            ("Mã GV:" if self._is_lecturer else "Số báo danh / Mã SV:", v_code),
+            ("Họ và tên:", v_name),
+            ("Bộ môn:" if self._is_lecturer else "Lớp:", v_cls),
+            ("Khoa:", v_faculty),
+            ("Email:", v_email),
+            ("Đặt lại mật khẩu:" if is_edit else "Mật khẩu:", v_password),
+        ])
+        for idx, (lbl, var) in enumerate(rows_spec):
+            tk.Label(form, text=lbl).grid(row=idx, column=0, sticky=tk.W, pady=5)
+            ttk.Entry(form, textvariable=var, width=30).grid(row=idx, column=1, sticky=tk.EW, padx=(8, 0), pady=5)
+
+        row_idx = len(rows_spec)
+        if is_edit:
+            ttk.Checkbutton(form, text="Đang hoạt động", variable=v_active).grid(
+                row=row_idx, column=1, sticky=tk.W, padx=(8, 0), pady=4
+            )
+            row_idx += 1
+        form.grid_columnconfigure(1, weight=1)
+
+        def _save() -> None:
+            if not is_edit:
+                payload = {
+                    "username": v_username.get().strip(),
+                    "password": v_password.get(),
+                    "full_name": v_name.get().strip(),
+                    "email": v_email.get().strip(),
+                    "role": self.target_role,
+                    "student_code": v_code.get().strip(),
+                    "lecturer_code": v_code.get().strip(),
+                    "class_name": v_cls.get().strip(),
+                    "department": v_cls.get().strip(),
+                    "faculty": v_faculty.get().strip(),
+                }
+                fn = lambda: self.client.request(ACTIONS.USER_CREATE, payload)
+            else:
+                assert u is not None
+                payload = {
+                    "user_id": u["id"],
+                    "full_name": v_name.get().strip(),
+                    "email": v_email.get().strip(),
+                    "is_active": v_active.get(),
+                    "new_password": v_password.get().strip(),
+                    "student_code": v_code.get().strip(),
+                    "lecturer_code": v_code.get().strip(),
+                    "class_name": v_cls.get().strip(),
+                    "department": v_cls.get().strip(),
+                    "faculty": v_faculty.get().strip(),
+                }
+                fn = lambda: self.client.request(ACTIONS.USER_UPDATE, payload)
             run_async(
                 dlg,
-                lambda: callback(request_id),
-                lambda _: (dlg.destroy(), messagebox.showinfo(title, "Thao tác thành công"), self.refresh_all()),
+                fn,
+                lambda _: (dlg.destroy(), self.refresh()),
                 lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
             )
 
-        ttk.Button(dlg, text="Thực hiện", command=_submit).grid(row=1, column=1, sticky=tk.E, padx=10, pady=12)
+        ttk.Button(form, text="Lưu", command=_save).grid(row=row_idx, column=1, sticky=tk.E, pady=(10, 0))
 
-    def _return_exam_request(self) -> None:
-        def _return(request_id: int) -> dict[str, Any]:
-            reason = simpledialog.askstring("Trả lại yêu cầu", "Lý do trả để giảng viên chỉnh sửa:", parent=self)
-            if not reason:
-                raise ValueError("Phải nhập lý do trả lại")
-            return self.client.request(ACTIONS.RETURN_EXAM_REQUEST, {"request_id": request_id, "reason": reason})
+    def _delete_selected(self) -> None:
+        u = self._selected()
+        if not u:
+            return
+        if not messagebox.askyesno("Xác nhận", f"Xóa tài khoản '{u['username']}'?"):
+            return
+        run_async(self, lambda: self.client.request(ACTIONS.USER_DELETE, {"user_id": u["id"]}), lambda _: self.refresh())
 
-        self._pick_pending_request(
-            "CHO_PDT_DUYET",
-            "Trả lại yêu cầu kỳ thi",
-            _return,
+    def _import_excel(self) -> None:
+        purpose = "LECTURER_IMPORT" if self._is_lecturer else "STUDENT_IMPORT"
+        title = "Chọn file danh sách giảng viên (.xlsx/.csv)" if self._is_lecturer else "Chọn file danh sách sinh viên (.xlsx/.csv)"
+        path = filedialog.askopenfilename(title=title, filetypes=[("Excel/CSV", "*.xlsx *.csv")])
+        if not path:
+            return
+        run_async(
+            self,
+            lambda: self.client.upload_file(path, purpose=purpose),
+            lambda r: (
+                messagebox.showinfo(
+                    "Kết quả nhập file",
+                    f"Đã nhập thành công: {r.get('imported', 0)} tài khoản\nSố lỗi: {r.get('error_count', 0)}"
+                    + ("\n" + "\n".join(r.get("errors", [])[:10]) if r.get("errors") else ""),
+                ),
+                self.refresh(),
+            ),
         )
 
-    def _approve_exam_request(self) -> None:
-        self._pick_pending_request(
-            "CHO_PDT_DUYET",
-            "Duyệt yêu cầu kỳ thi",
-            lambda request_id: self.client.request(ACTIONS.APPROVE_EXAM, {"request_id": request_id}),
+    def _download_sample(self, file_name: str) -> None:
+        save_to = filedialog.asksaveasfilename(defaultextension=".xlsx", initialfile=file_name)
+        if not save_to:
+            return
+        run_async(
+            self,
+            lambda: self.client.download_report(ACTIONS.DOWNLOAD_SAMPLE_FILE, {"file_name": file_name}, save_to),
+            lambda p: messagebox.showinfo("Đã tải file mẫu", f"Đã lưu file Excel mẫu tại:\n{p}"),
         )
 
-    def _reject_exam_request(self) -> None:
-        def _reject(request_id: int) -> dict[str, Any]:
-            reason = simpledialog.askstring("Từ chối yêu cầu", "Lý do từ chối:", parent=self)
-            if not reason:
-                raise ValueError("Phải nhập lý do từ chối")
-            return self.client.request(ACTIONS.REJECT_EXAM, {"request_id": request_id, "reason": reason})
 
-        self._pick_pending_request(
-            "CHO_PDT_DUYET",
-            "Từ chối yêu cầu kỳ thi",
-            _reject,
+class ExamOfficeFrame(ttk.Frame):
+    """Phòng Khảo thí: Phân bổ ngày thi, kỳ thi, lịch thi, phòng thi, giám thị, đề thi cho môn & thí sinh."""
+
+    def __init__(self, parent: tk.Misc, client: SocketClient) -> None:
+        super().__init__(parent)
+        self.client = client
+        self._plans: list[dict[str, Any]] = []
+        self._sessions: list[dict[str, Any]] = []
+        self._build_ui()
+        self.refresh()
+
+    def _build_ui(self) -> None:
+        pane = ttk.PanedWindow(self, orient=tk.VERTICAL)
+        pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        # Khối 1: Kỳ thi & Lịch thi đã phân bổ đề
+        f1 = ttk.LabelFrame(pane, text="Bước 1: Lập lịch từ yêu cầu thi đã tiếp nhận")
+        pane.add(f1, weight=1)
+        b1 = tk.Frame(f1, bg=BG_APP, padx=6, pady=6)
+        b1.pack(fill=tk.X)
+        make_button(b1, "+ Lập lịch từ yêu cầu", self._create_plan_dialog, variant="primary").pack(side=tk.LEFT, padx=(0, 4))
+        make_button(b1, "+ Tạo Phòng & Ca thi", self._assign_room_dialog, variant="success").pack(side=tk.LEFT, padx=4)
+        make_button(b1, "Nhận bàn giao (nếu có)", self._accept_pending_handover).pack(side=tk.LEFT, padx=(10, 4))
+        make_button(b1, "Làm mới", self.refresh).pack(side=tk.RIGHT)
+
+        self.tree_plans = build_treeview(
+            f1,
+            [
+                ("id", "ID", 45),
+                ("name", "Kỳ thi / Lịch thi", 220),
+                ("subj", "Môn học", 160),
+                ("exam", "Đề thi được gắn", 230),
+                ("time", "Ngày giờ thi", 150),
+                ("dur", "Phút", 55),
+                ("sess", "Số phòng/ca", 85),
+            ],
+            height=5,
+            padx=6,
+            pady=(0, 6),
         )
 
-    def _load_subjects(self) -> None:
-        run_async(self, lambda: self.client.request(ACTIONS.SUBJECT_LIST, {}), self._render_subjects)
+        # Khối 2: Phòng thi, Giám thị & Danh sách sinh viên
+        f2 = ttk.LabelFrame(pane, text="Bước 2: Phòng thi, Giám thị & Thí sinh (mỗi SV vào thi sẽ tự động xáo ngẫu nhiên đề)")
+        pane.add(f2, weight=1)
+        b2 = tk.Frame(f2, bg=BG_APP, padx=6, pady=6)
+        b2.pack(fill=tk.X)
+        make_button(b2, "Phân công Giám thị", self._assign_proctor_dialog, variant="primary").pack(side=tk.LEFT, padx=(0, 4))
+        make_button(b2, "Thêm cả Lớp / Tất cả SV", self._add_class_dialog, variant="success").pack(side=tk.LEFT, padx=4)
+        make_button(b2, "Thêm SV theo SBD/TK", self._import_candidates_dialog).pack(side=tk.LEFT, padx=4)
+        make_button(b2, "Khóa cấu hình", self._lock_session, variant="warning").pack(side=tk.LEFT, padx=(10, 4))
 
-    def _render_subjects(self, res: dict[str, Any]) -> None:
-        self._subjects = res.get("items", [])
-        for it in self.tree_subj.get_children():
-            self.tree_subj.delete(it)
-        for s in self._subjects:
-            self.tree_subj.insert("", tk.END, iid=str(s["id"]), values=(s["id"], s["code"], s["name"], s["credits"], s["question_count"]))
+        self.tree_sess = build_treeview(
+            f2,
+            [
+                ("id", "ID", 45),
+                ("name", "Tên ca thi", 220),
+                ("room", "Phòng thi", 110),
+                ("proctor", "Giám thị", 145),
+                ("cand", "Thí sinh", 75),
+                ("status", "Trạng thái", 95),
+                ("locked", "Khóa", 55),
+                ("pub", "Công bố", 75),
+            ],
+            height=6,
+            padx=6,
+            pady=(0, 6),
+        )
 
-    def _load_plans_and_sessions(self) -> None:
+    def refresh(self) -> None:
         run_async(self, lambda: self.client.request(ACTIONS.PLAN_LIST, {}), self._render_plans)
         run_async(self, lambda: self.client.request(ACTIONS.SESSION_LIST, {}), self._render_sessions)
 
@@ -412,7 +805,15 @@ class TrainingOrganizationFrame(ttk.Frame):
         for it in self.tree_plans.get_children():
             self.tree_plans.delete(it)
         for p in self._plans:
-            self.tree_plans.insert("", tk.END, iid=str(p["id"]), values=(p["id"], p["name"], p["subject_name"], p.get("exam_title") or "(Chưa gắn)", p["scheduled_at"], p["duration_minutes"]))
+            self.tree_plans.insert("", tk.END, iid=str(p["id"]), values=(
+                p["id"],
+                p["name"],
+                f"{p.get('subject_code', '')} - {p.get('subject_name', '')}",
+                p.get("exam_title") or "(Chưa gắn đề)",
+                p["scheduled_at"],
+                p["duration_minutes"],
+                p.get("session_count", 0),
+            ))
 
     def _render_sessions(self, res: dict[str, Any]) -> None:
         self._sessions = res.get("items", [])
@@ -420,252 +821,225 @@ class TrainingOrganizationFrame(ttk.Frame):
             self.tree_sess.delete(it)
         for s in self._sessions:
             self.tree_sess.insert("", tk.END, iid=str(s["id"]), values=(
-                s["id"], s["session_name"], s["room_name"], s["subject_name"],
-                s.get("proctor_name") or "(Chưa gán)", s["candidate_count"], s["status"],
+                s["id"],
+                s["session_name"],
+                s["room_name"],
+                s.get("proctor_name") or "(Chưa phân công)",
+                s["candidate_count"],
+                s["status"],
                 "✔" if s["config_locked"] else "",
+                "✔" if s["results_published"] else "Chưa",
             ))
 
-    def _add_subject(self) -> None:
-        code = simpledialog.askstring("Học phần mới", "Mã học phần (VD: MMT):", parent=self)
-        if not code:
-            return
-        name = simpledialog.askstring("Học phần mới", "Tên học phần:", parent=self)
-        if not name:
-            return
-        credits = simpledialog.askinteger("Học phần mới", "Số tín chỉ:", initialvalue=3, minvalue=1, maxvalue=10, parent=self) or 3
+    def _create_plan_dialog(self) -> None:
         run_async(
             self,
-            lambda: self.client.request(ACTIONS.SUBJECT_CREATE, {"code": code, "name": name, "credits": credits}),
-            lambda _: self._load_subjects(),
+            lambda: self.client.request(ACTIONS.SCHEDULABLE_PAPERS_LIST, {}).get("items", []),
+            self._open_plan_dialog,
+            lambda exc: messagebox.showerror("Lỗi", format_err(exc), parent=self),
         )
 
-    def _delete_subject(self) -> None:
-        sel = self.tree_subj.selection()
-        if not sel:
+    def _open_plan_dialog(self, requests: list[dict[str, Any]]) -> None:
+        if not requests:
+            messagebox.showinfo("Lập lịch thi", "Chưa có bộ đề đã được duyệt, bàn giao và tiếp nhận để xếp lịch.", parent=self)
             return
-        sid = int(sel[0])
-        run_async(self, lambda: self.client.request(ACTIONS.SUBJECT_DELETE, {"subject_id": sid}), lambda _: self._load_subjects())
 
-    def _create_plan_dialog(self) -> None:
-        if not self._subjects:
-            messagebox.showwarning("Chú ý", "Chưa có học phần nào")
-            return
         dlg = tk.Toplevel(self)
-        dlg.title("Tạo kế hoạch thi")
-        dlg.geometry("460x260")
+        dlg.title("Lập lịch từ yêu cầu đã tiếp nhận")
+        dlg.geometry("650x270")
         dlg.grab_set()
 
-        v_name = tk.StringVar(value="Kỳ thi kết thúc học phần")
-        subj_opts = [f"{s['id']} - {s['code']} ({s['name']})" for s in self._subjects]
-        v_subj = tk.StringVar(value=subj_opts[0])
-        v_exam_id = tk.StringVar(value="")
-        v_dur = tk.StringVar(value="45")
+        request_opts = [
+            f"{item['request_id']} - [{item['subject_code']}] {item['request_title']} ({item['paper_count']} mã đề)"
+            for item in requests
+        ]
+        v_request = tk.StringVar(value=request_opts[0])
+        selected_request = requests[0]
+        v_name = tk.StringVar(value=f"Kỳ thi {selected_request['request_title']}")
+        v_date = tk.StringVar(value=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        v_time = tk.StringVar(value="08:00")
+        v_duration = tk.StringVar(value=f"{selected_request['duration_minutes']} phút (theo yêu cầu)")
 
-        tk.Label(dlg, text="Tên kế hoạch:").grid(row=0, column=0, sticky=tk.W, padx=10, pady=6)
-        ttk.Entry(dlg, textvariable=v_name, width=34).grid(row=0, column=1, padx=8, pady=6)
-        tk.Label(dlg, text="Học phần:").grid(row=1, column=0, sticky=tk.W, padx=10, pady=6)
-        ttk.Combobox(dlg, textvariable=v_subj, values=subj_opts, state="readonly", width=31).grid(row=1, column=1, padx=8, pady=6)
-        tk.Label(dlg, text="ID Đề thi (đã duyệt):").grid(row=2, column=0, sticky=tk.W, padx=10, pady=6)
-        ttk.Entry(dlg, textvariable=v_exam_id, width=34).grid(row=2, column=1, padx=8, pady=6)
-        tk.Label(dlg, text="Thời lượng (phút):").grid(row=3, column=0, sticky=tk.W, padx=10, pady=6)
-        ttk.Entry(dlg, textvariable=v_dur, width=34).grid(row=3, column=1, padx=8, pady=6)
+        tk.Label(dlg, text="Yêu cầu đã bàn giao:").grid(row=0, column=0, sticky=tk.W, padx=12, pady=8)
+        cb_request = ttk.Combobox(dlg, textvariable=v_request, values=request_opts, state="readonly", width=62)
+        cb_request.grid(row=0, column=1, padx=8, pady=8, sticky=tk.EW)
 
-        def _ok() -> None:
-            sid = int(v_subj.get().split(" - ")[0])
-            eid = int(v_exam_id.get().strip()) if v_exam_id.get().strip().isdigit() else None
-            dur = int(v_dur.get().strip() or 45)
+        def _on_request_change(*_: Any) -> None:
+            request_id = int(v_request.get().split(" - ", 1)[0])
+            item = next((row for row in requests if row["request_id"] == request_id), None)
+            if item:
+                v_name.set(f"Kỳ thi {item['request_title']}")
+                v_duration.set(f"{item['duration_minutes']} phút (theo yêu cầu)")
+
+        cb_request.bind("<<ComboboxSelected>>", _on_request_change)
+
+        tk.Label(dlg, text="Tên kỳ thi / Lịch thi:").grid(row=1, column=0, sticky=tk.W, padx=12, pady=8)
+        ttk.Entry(dlg, textvariable=v_name, width=48).grid(row=1, column=1, padx=8, pady=8, sticky=tk.EW)
+        tk.Label(dlg, text="Ngày thi (YYYY-MM-DD):").grid(row=2, column=0, sticky=tk.W, padx=12, pady=8)
+        ttk.Entry(dlg, textvariable=v_date, width=22).grid(row=2, column=1, padx=8, pady=8, sticky=tk.W)
+        tk.Label(dlg, text="Giờ thi (HH:MM):").grid(row=3, column=0, sticky=tk.W, padx=12, pady=8)
+        ttk.Entry(dlg, textvariable=v_time, width=12).grid(row=3, column=1, padx=8, pady=8, sticky=tk.W)
+        tk.Label(dlg, text="Thời lượng:").grid(row=4, column=0, sticky=tk.W, padx=12, pady=8)
+        tk.Label(dlg, textvariable=v_duration).grid(row=4, column=1, sticky=tk.W, padx=8, pady=8)
+
+        def _save() -> None:
+            request_id = int(v_request.get().split(" - ", 1)[0])
+            item = next((row for row in requests if row["request_id"] == request_id), None)
+            if item is None:
+                return
+            sched = f"{v_date.get().strip()}T{v_time.get().strip()}:00Z"
             run_async(
                 dlg,
-                lambda: self.client.request(ACTIONS.PLAN_CREATE, {
-                    "name": v_name.get().strip(), "subject_id": sid, "exam_id": eid, "duration_minutes": dur
-                }),
-                lambda _: (dlg.destroy(), self._load_plans_and_sessions()),
+                lambda: self.client.request(
+                    ACTIONS.PLAN_CREATE,
+                    {
+                        "name": v_name.get().strip(),
+                        "subject_id": item["subject_id"],
+                        "request_id": request_id,
+                        "exam_id": item["exam_id"],
+                        "scheduled_at": sched,
+                        "duration_minutes": item["duration_minutes"],
+                        "expected_candidates": item["expected_student_count"],
+                    },
+                ),
+                lambda _: (dlg.destroy(), self.refresh()),
                 lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
             )
 
-        ttk.Button(dlg, text="Tạo kế hoạch", command=_ok).grid(row=4, column=1, sticky=tk.E, padx=10, pady=12)
+        ttk.Button(dlg, text="Tạo lịch thi", command=_save).grid(row=5, column=1, sticky=tk.E, padx=10, pady=12)
 
     def _assign_room_dialog(self) -> None:
-        sel = self.tree_plans.selection()
-        if not sel:
-            messagebox.showwarning("Chú ý", "Chọn 1 kế hoạch thi ở bảng trên trước")
+        if not self._plans:
+            messagebox.showinfo("Xếp phòng", "Hãy tạo lịch thi trước khi tạo phòng / ca thi.", parent=self)
             return
-        plan_id = int(sel[0])
-        room = simpledialog.askstring("Xếp phòng & Ca thi", "Tên phòng thi (VD: PM-302):", initialvalue="PM-302", parent=self)
-        if not room:
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Tạo phòng thi & Phân công giám thị")
+        dlg.geometry("580x270")
+        dlg.grab_set()
+
+        sel_plan = self.tree_plans.selection()
+        options = [f"{p['id']} - {p['name']} ({p['subject_name']}, {p['scheduled_at']})" for p in self._plans]
+        default_opt = options[0]
+        if sel_plan:
+            default_opt = next((o for o in options if o.startswith(f"{sel_plan[0]} - ")), options[0])
+
+        selected = tk.StringVar(value=default_opt)
+        room_name = tk.StringVar(value="PM-302")
+        session_name = tk.StringVar(value="Ca thi chính thức")
+        capacity = tk.StringVar(value="40")
+
+        tk.Label(dlg, text="Lịch thi:").grid(row=0, column=0, sticky=tk.W, padx=12, pady=7)
+        ttk.Combobox(dlg, textvariable=selected, values=options, state="readonly", width=56).grid(row=0, column=1, padx=8, pady=7)
+        tk.Label(dlg, text="Phòng thi:").grid(row=1, column=0, sticky=tk.W, padx=12, pady=7)
+        ttk.Entry(dlg, textvariable=room_name, width=30).grid(row=1, column=1, sticky=tk.W, padx=8, pady=7)
+        tk.Label(dlg, text="Tên ca thi:").grid(row=2, column=0, sticky=tk.W, padx=12, pady=7)
+        ttk.Entry(dlg, textvariable=session_name, width=40).grid(row=2, column=1, sticky=tk.W, padx=8, pady=7)
+        tk.Label(dlg, text="Sức chứa:").grid(row=3, column=0, sticky=tk.W, padx=12, pady=7)
+        ttk.Entry(dlg, textvariable=capacity, width=12).grid(row=3, column=1, sticky=tk.W, padx=8, pady=7)
+
+        def assign() -> None:
+            try:
+                plan_id = int(selected.get().split(" - ", 1)[0])
+                room_capacity = int(capacity.get())
+            except ValueError:
+                messagebox.showerror("Lỗi", "Chọn lịch thi và nhập sức chứa hợp lệ.", parent=dlg)
+                return
+            payload: dict[str, Any] = {
+                "plan_id": plan_id,
+                "room_name": room_name.get().strip(),
+                "session_name": session_name.get().strip(),
+                "capacity": room_capacity,
+            }
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.ROOM_ASSIGN, payload),
+                lambda _: (dlg.destroy(), messagebox.showinfo("Thành công", "Đã tạo phòng và ca thi."), self.refresh()),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Tạo phòng / Ca thi", command=assign).grid(row=5, column=1, sticky=tk.E, padx=10, pady=10)
+
+    def _assign_proctor_dialog(self) -> None:
+        selected = self.tree_sess.selection()
+        if not selected:
+            messagebox.showwarning("Chú ý", "Chọn 1 ca thi ở bảng dưới trước.")
             return
-        sname = simpledialog.askstring("Xếp phòng & Ca thi", "Tên ca thi:", initialvalue=f"Ca thi - {room}", parent=self)
-        if not sname:
+        session_id = int(selected[0])
+
+        def show_proctors(proctors: list[dict[str, Any]]) -> None:
+            if not proctors:
+                messagebox.showwarning("Chú ý", "Chưa có tài khoản giám thị.")
+                return
+            options = [f"{item['id']} - {item['username']} ({item['full_name']})" for item in proctors]
+            dlg = tk.Toplevel(self)
+            dlg.title("Phân công giám thị xem thi")
+            dlg.geometry("420x140")
+            dlg.grab_set()
+            selected_proctor = tk.StringVar(value=options[0])
+            ttk.Combobox(dlg, textvariable=selected_proctor, values=options, state="readonly", width=48).pack(padx=14, pady=16)
+
+            def assign() -> None:
+                proctor_id = int(selected_proctor.get().split(" - ", 1)[0])
+                run_async(
+                    dlg,
+                    lambda: self.client.request(ACTIONS.PROCTOR_ASSIGN, {"exam_session_id": session_id, "proctor_id": proctor_id}),
+                    lambda _: (dlg.destroy(), messagebox.showinfo("Đã phân công", "Đã gán giám thị cho ca thi."), self.refresh()),
+                    lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+                )
+
+            ttk.Button(dlg, text="Gán giám thị", command=assign).pack(pady=4)
+
+        run_async(
+            self,
+            lambda: self.client.request(ACTIONS.USER_LIST, {"role": ROLE_GIAM_THI}).get("items", []),
+            show_proctors,
+            lambda e: messagebox.showerror("Lỗi", format_err(e), parent=self),
+        )
+
+    def _add_class_dialog(self) -> None:
+        selected = self.tree_sess.selection()
+        if not selected:
+            messagebox.showwarning("Chú ý", "Chọn 1 ca thi ở bảng dưới trước.")
+            return
+        session_id = int(selected[0])
+        cls_name = simpledialog.askstring(
+            "Thêm thí sinh theo lớp",
+            "Nhập tên lớp (VD: 21CT1, 21CT2) hoặc nhập ALL để thêm tất cả sinh viên:",
+            initialvalue="21CT1",
+            parent=self,
+        )
+        if not cls_name:
             return
         run_async(
             self,
-            lambda: self.client.request(ACTIONS.ROOM_ASSIGN, {"plan_id": plan_id, "room_name": room, "session_name": sname, "capacity": 40}),
-            lambda _: self._load_plans_and_sessions(),
+            lambda: self.client.request(ACTIONS.ADD_CLASS_CANDIDATES, {"exam_session_id": session_id, "class_name": cls_name.strip()}),
+            lambda r: (messagebox.showinfo("Thành công", f"Đã thêm {r['added']} sinh viên vào ca thi."), self.refresh()),
         )
 
     def _import_candidates_dialog(self) -> None:
-        sel = self.tree_sess.selection()
-        if not sel:
-            messagebox.showwarning("Chú ý", "Chọn 1 ca thi ở bảng dưới trước")
+        selected = self.tree_sess.selection()
+        if not selected:
+            messagebox.showwarning("Chú ý", "Chọn 1 ca thi ở bảng dưới trước.")
             return
-        session_id = int(sel[0])
-        raw = simpledialog.askstring(
-            "Thêm thí sinh",
-            "Nhập danh sách tài khoản SV cách nhau bởi dấu phẩy (VD: sv001,sv002,sv003):",
-            initialvalue="sv011,sv012,sv013",
-            parent=self,
-        )
-        if not raw:
+        session_id = int(selected[0])
+        raw = simpledialog.askstring("Thêm thí sinh", "Nhập Số báo danh hoặc tài khoản SV (cách nhau bằng dấu phẩy):", parent=self)
+        if raw is None:
             return
-        usernames = [x.strip() for x in raw.split(",") if x.strip()]
+        usernames = [item.strip() for item in raw.split(",") if item.strip()]
+        if not usernames:
+            return
         run_async(
             self,
             lambda: self.client.request(ACTIONS.CANDIDATE_IMPORT, {"exam_session_id": session_id, "usernames": usernames}),
-            lambda r: (messagebox.showinfo("Thành công", f"Đã thêm {r['added']} thí sinh vào ca thi."), self._load_plans_and_sessions()),
-        )
-
-    def _assign_proctor_dialog(self) -> None:
-        sel = self.tree_sess.selection()
-        if not sel:
-            messagebox.showwarning("Chú ý", "Chọn 1 ca thi ở bảng dưới trước")
-            return
-        session_id = int(sel[0])
-
-        def _load_and_pick() -> list[dict[str, Any]]:
-            return self.client.request(ACTIONS.USER_LIST, {"role": ROLE_GIAM_THI}).get("items", [])
-
-        def _show_pick(proctors: list[dict[str, Any]]) -> None:
-            if not proctors:
-                messagebox.showwarning("Chú ý", "Không có tài khoản Giám thị nào")
-                return
-            opts = [f"{p['id']} - {p['username']} ({p['full_name']})" for p in proctors]
-            dlg = tk.Toplevel(self)
-            dlg.title("Phân công Giám thị")
-            dlg.geometry("360x130")
-            dlg.grab_set()
-            v = tk.StringVar(value=opts[0])
-            ttk.Combobox(dlg, textvariable=v, values=opts, state="readonly", width=36).pack(padx=12, pady=14)
-            ttk.Button(
-                dlg,
-                text="Gán Giám thị",
-                command=lambda: run_async(
-                    dlg,
-                    lambda: self.client.request(ACTIONS.PROCTOR_ASSIGN, {
-                        "exam_session_id": session_id,
-                        "proctor_id": int(v.get().split(" - ")[0]),
-                    }),
-                    lambda _: (dlg.destroy(), self._load_plans_and_sessions()),
-                ),
-            ).pack(pady=4)
-
-        run_async(self, _load_and_pick, _show_pick)
-
-
-class ExamOfficeFrame(ttk.Frame):
-    """Màn hình cho Phòng Khảo thí: Bàn giao đề, Sinh mã đề, Gán mã đề, Khóa cấu hình & Công bố điểm."""
-
-    def __init__(self, parent: tk.Misc, client: SocketClient) -> None:
-        super().__init__(parent)
-        self.client = client
-        self._build_ui()
-        self.refresh()
-
-    def _build_ui(self) -> None:
-        pane = ttk.PanedWindow(self, orient=tk.VERTICAL)
-        pane.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
-
-        # Khối 1: Đề thi & Bàn giao & Sinh mã đề
-        f1 = ttk.LabelFrame(pane, text="Đề thi đã duyệt / đã khóa & Sinh mã đề")
-        pane.add(f1, weight=1)
-        b1 = tk.Frame(f1, pady=4)
-        b1.pack(fill=tk.X, padx=6)
-        ttk.Button(b1, text="Tải lại", command=self.refresh).pack(side=tk.LEFT, padx=2)
-        ttk.Button(b1, text="Xác nhận bàn giao & Khóa đề", command=self._handover_exam).pack(side=tk.LEFT, padx=4)
-        ttk.Button(b1, text="Sinh mã đề trộn (4 mã)", command=self._generate_codes).pack(side=tk.LEFT, padx=4)
-
-        self.tree_exams = ttk.Treeview(f1, columns=("id", "title", "subj", "q", "dur", "status", "codes"), show="headings", height=6)
-        for c, t, w in [("id", "ID", 45), ("title", "Tiêu đề đề", 260), ("subj", "Học phần", 140), ("q", "Số câu", 65), ("dur", "Phút", 60), ("status", "Trạng thái", 110), ("codes", "Số mã đề", 75)]:
-            self.tree_exams.heading(c, text=t)
-            self.tree_exams.column(c, width=w)
-        self.tree_exams.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
-
-        # Khối 2: Ca thi & Gán mã đề & Công bố
-        f2 = ttk.LabelFrame(pane, text="Ca thi: Gán mã đề, Khóa cấu hình & Công bố kết quả")
-        pane.add(f2, weight=1)
-        b2 = tk.Frame(f2, pady=4)
-        b2.pack(fill=tk.X, padx=6)
-        ttk.Button(b2, text="Gán mã đề cho thí sinh", command=self._assign_codes).pack(side=tk.LEFT, padx=4)
-        ttk.Button(b2, text="Khóa cấu hình trước giờ thi", command=self._lock_session).pack(side=tk.LEFT, padx=4)
-        ttk.Button(b2, text="Duyệt kết quả ca thi", command=self._approve_results).pack(side=tk.LEFT, padx=4)
-        ttk.Button(b2, text="Công bố điểm ca thi", command=lambda: self._publish(True)).pack(side=tk.LEFT, padx=4)
-        ttk.Button(b2, text="Ẩn điểm", command=lambda: self._publish(False)).pack(side=tk.LEFT, padx=4)
-
-        self.tree_sess = ttk.Treeview(f2, columns=("id", "name", "room", "cand", "status", "locked", "pub"), show="headings", height=6)
-        for c, t, w in [("id", "ID", 45), ("name", "Tên ca thi", 240), ("room", "Phòng", 120), ("cand", "Thí sinh", 75), ("status", "Trạng thái", 95), ("locked", "Đã khóa", 70), ("pub", "Công bố điểm", 95)]:
-            self.tree_sess.heading(c, text=t)
-            self.tree_sess.column(c, width=w)
-        self.tree_sess.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
-
-    def refresh(self) -> None:
-        run_async(self, lambda: self.client.request(ACTIONS.EXAM_LIST, {}), self._render_exams)
-        run_async(self, lambda: self.client.request(ACTIONS.SESSION_LIST, {}), self._render_sessions)
-
-    def _render_exams(self, res: dict[str, Any]) -> None:
-        for it in self.tree_exams.get_children():
-            self.tree_exams.delete(it)
-        for e in res.get("items", []):
-            self.tree_exams.insert("", tk.END, iid=str(e["id"]), values=(
-                e["id"], e["title"], e["subject_name"], e["total_questions"], e["duration_minutes"], e["status"], e["code_count"]
-            ))
-
-    def _render_sessions(self, res: dict[str, Any]) -> None:
-        for it in self.tree_sess.get_children():
-            self.tree_sess.delete(it)
-        for s in res.get("items", []):
-            self.tree_sess.insert("", tk.END, iid=str(s["id"]), values=(
-                s["id"], s["session_name"], s["room_name"], s["candidate_count"], s["status"],
-                "✔" if s["config_locked"] else "", "✔" if s["results_published"] else "Chưa",
-            ))
-
-    def _handover_exam(self) -> None:
-        sel = self.tree_exams.selection()
-        if not sel:
-            return
-        eid = int(sel[0])
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.HANDOVER_CONFIRM, {"exam_id": eid}),
-            lambda _: (messagebox.showinfo("Thành công", f"Đã bàn giao & khóa đề ID={eid}"), self.refresh()),
-        )
-
-    def _generate_codes(self) -> None:
-        sel = self.tree_exams.selection()
-        if not sel:
-            return
-        eid = int(sel[0])
-        cnt = simpledialog.askinteger("Sinh mã đề", "Số mã đề cần sinh:", initialvalue=4, minvalue=1, maxvalue=20, parent=self)
-        if not cnt:
-            return
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.GENERATE_CODES, {"exam_id": eid, "count": cnt}),
-            lambda r: (messagebox.showinfo("Thành công", f"Đã sinh {len(r['codes'])} mã đề"), self.refresh()),
-        )
-
-    def _assign_codes(self) -> None:
-        sel = self.tree_sess.selection()
-        if not sel:
-            return
-        sid = int(sel[0])
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.ASSIGN_EXAM_CODES, {"exam_session_id": sid, "mode": "sequential"}),
-            lambda r: (messagebox.showinfo("Thành công", f"Đã gán mã đề cho {r['assigned_count']} thí sinh"), self.refresh()),
+            lambda result: (messagebox.showinfo("Đã thêm", f"Đã thêm {result['added']} sinh viên."), self.refresh()),
+            lambda e: messagebox.showerror("Lỗi", format_err(e), parent=self),
         )
 
     def _lock_session(self) -> None:
         sel = self.tree_sess.selection()
         if not sel:
+            messagebox.showwarning("Chú ý", "Chọn ca thi trước.")
             return
         sid = int(sel[0])
         run_async(
@@ -674,26 +1048,37 @@ class ExamOfficeFrame(ttk.Frame):
             lambda _: (messagebox.showinfo("Thành công", "Đã khóa cấu hình ca thi"), self.refresh()),
         )
 
-    def _approve_results(self) -> None:
-        sel = self.tree_sess.selection()
-        if not sel:
-            messagebox.showwarning("Chú ý", "Chọn ca thi để duyệt kết quả")
-            return
-        sid = int(sel[0])
+    def _accept_pending_handover(self) -> None:
         run_async(
             self,
-            lambda: self.client.request(ACTIONS.APPROVE_RESULTS, {"exam_session_id": sid}),
-            lambda _: (messagebox.showinfo("Thành công", "Đã duyệt kết quả ca thi"), self.refresh()),
-            lambda e: messagebox.showerror("Lỗi", format_err(e)),
+            lambda: self.client.request(ACTIONS.HANDOVER_LIST, {}),
+            self._show_pending_handovers,
         )
 
-    def _publish(self, pub: bool) -> None:
-        sel = self.tree_sess.selection()
-        if not sel:
+    def _show_pending_handovers(self, response: dict[str, Any]) -> None:
+        items = response.get("items", [])
+        if not items:
+            messagebox.showinfo("Nhận đề bàn giao", "Không có bàn giao đang chờ xác nhận.", parent=self)
             return
-        sid = int(sel[0])
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.PUBLISH_RESULTS, {"exam_session_id": sid, "publish": pub}),
-            lambda _: self.refresh(),
-        )
+        dlg = tk.Toplevel(self)
+        dlg.title("Xác nhận nhận đề bàn giao")
+        dlg.geometry("560x150")
+        dlg.grab_set()
+        options = [f"{item['request_id']} - {item['title']} ({item['paper_count']} đề)" for item in items]
+        selected = tk.StringVar(value=options[0])
+        ttk.Combobox(dlg, textvariable=selected, values=options, state="readonly", width=62).pack(padx=14, pady=16)
+
+        def accept() -> None:
+            request_id = int(selected.get().split(" - ", 1)[0])
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.HANDOVER_ACCEPT, {"request_id": request_id}),
+                lambda _: (dlg.destroy(), self.refresh()),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Xác nhận nhận", command=accept).pack(pady=4)
+
+
+# Giữ alias tương thích
+TrainingOrganizationFrame = TrainingSubjectsFrame

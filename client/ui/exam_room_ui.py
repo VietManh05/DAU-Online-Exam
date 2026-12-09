@@ -1,17 +1,27 @@
-"""Giao diện phòng thi Sinh viên (làm đến đâu lưu đến đấy) & Bảng giám sát Giám thị (SUB-06)."""
+"""Giao diện phòng thi Sinh viên (tự động lưu từng câu) & Bảng giám sát Giám thị."""
 
 from __future__ import annotations
 
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from common.protocol import ACTIONS
 from common.utils import now_vn_hms
 from client.local_queue import PendingAnswerQueue
 from client.socket_client import SocketClient
-from client.ui.helpers import format_err, run_async
+from client.ui.helpers import (
+    BG_APP,
+    BG_HEADER,
+    BG_MUTED,
+    BG_SURFACE,
+    BORDER_COLOR,
+    build_treeview,
+    format_err,
+    make_button,
+    run_async,
+)
 
 
 class StudentExamPortal(ttk.Frame):
@@ -29,38 +39,49 @@ class StudentExamPortal(ttk.Frame):
         self.refresh()
 
     def _build_portal(self) -> None:
-        bar = tk.Frame(self._portal_frame, pady=8, padx=10)
+        bar = tk.Frame(self._portal_frame, bg=BG_APP, padx=10, pady=8)
         bar.pack(fill=tk.X)
-        tk.Label(bar, text="Danh sách ca thi của bạn", font=("Segoe UI", 12, "bold")).pack(side=tk.LEFT)
-        ttk.Button(bar, text="Làm mới", command=self.refresh).pack(side=tk.LEFT, padx=12)
-        tk.Button(
-            bar,
-            text="Vào thi / Tiếp tục làm bài",
-            command=self._enter_selected_exam,
-            bg="#16A34A",
-            fg="white",
-            font=("Segoe UI", 10, "bold"),
-            padx=12,
-            pady=4,
-            relief=tk.FLAT,
-        ).pack(side=tk.RIGHT)
+        tk.Label(bar, text="Chọn môn thi, lịch thi & phòng thi", font=("Segoe UI", 11, "bold"), fg=BG_HEADER, bg=BG_APP).pack(side=tk.LEFT)
+        make_button(bar, "Kiểm tra / Vào thi", self._enter_selected_exam, variant="success", padx=14, pady=5).pack(side=tk.RIGHT)
+        make_button(bar, "Làm mới", self.refresh).pack(side=tk.RIGHT, padx=6)
 
-        cols = ("sid", "subject", "session", "room", "seat", "code", "state", "sub_status", "score")
-        self.tree = ttk.Treeview(self._portal_frame, columns=cols, show="headings")
-        for c, t, w in [
-            ("sid", "Mã ca", 55),
-            ("subject", "Học phần", 180),
-            ("session", "Tên ca thi", 210),
-            ("room", "Phòng", 110),
-            ("seat", "SBD", 50),
-            ("code", "Mã đề", 65),
-            ("state", "Trạng thái ca", 95),
-            ("sub_status", "Bài làm", 115),
-            ("score", "Điểm", 65),
-        ]:
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w)
-        self.tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        flt = tk.Frame(self._portal_frame, bg=BG_APP, padx=10, pady=4)
+        flt.pack(fill=tk.X)
+
+        tk.Label(flt, text="Môn thi:", bg=BG_APP).pack(side=tk.LEFT)
+        self.var_subj = tk.StringVar(value="Tất cả")
+        self.cb_subj = ttk.Combobox(flt, textvariable=self.var_subj, state="readonly", width=22)
+        self.cb_subj.pack(side=tk.LEFT, padx=(4, 10))
+        self.cb_subj.bind("<<ComboboxSelected>>", lambda *_: self._apply_filters())
+
+        tk.Label(flt, text="Lịch thi:", bg=BG_APP).pack(side=tk.LEFT)
+        self.var_plan = tk.StringVar(value="Tất cả")
+        self.cb_plan = ttk.Combobox(flt, textvariable=self.var_plan, state="readonly", width=24)
+        self.cb_plan.pack(side=tk.LEFT, padx=(4, 10))
+        self.cb_plan.bind("<<ComboboxSelected>>", lambda *_: self._apply_filters())
+
+        tk.Label(flt, text="Phòng thi:", bg=BG_APP).pack(side=tk.LEFT)
+        self.var_room = tk.StringVar(value="Tất cả")
+        self.cb_room = ttk.Combobox(flt, textvariable=self.var_room, state="readonly", width=16)
+        self.cb_room.pack(side=tk.LEFT, padx=(4, 0))
+        self.cb_room.bind("<<ComboboxSelected>>", lambda *_: self._apply_filters())
+
+        self.tree = build_treeview(
+            self._portal_frame,
+            [
+                ("sid", "Mã ca", 50),
+                ("subject", "Môn thi", 170),
+                ("plan", "Lịch thi / Kỳ thi", 190),
+                ("time", "Ngày giờ thi", 135),
+                ("room", "Phòng thi", 105),
+                ("sbd", "SBD", 95),
+                ("dur", "Phút", 50),
+                ("state", "Trạng thái", 100),
+                ("score", "Điểm", 60),
+            ],
+            padx=10,
+            pady=(4, 10),
+        )
         self.tree.bind("<Double-1>", lambda *_: self._enter_selected_exam())
 
     def refresh(self) -> None:
@@ -70,106 +91,97 @@ class StudentExamPortal(ttk.Frame):
 
     def _render_exams(self, res: dict[str, Any]) -> None:
         self._exams = res.get("items", [])
+        subjects = ["Tất cả"] + sorted({e["subject_name"] for e in self._exams if e.get("subject_name")})
+        plans = ["Tất cả"] + sorted({e.get("plan_name") or e.get("session_name") for e in self._exams})
+        rooms = ["Tất cả"] + sorted({e["room_name"] for e in self._exams if e.get("room_name")})
+        self.cb_subj.configure(values=subjects)
+        self.cb_plan.configure(values=plans)
+        self.cb_room.configure(values=rooms)
+        if self.var_subj.get() not in subjects:
+            self.var_subj.set("Tất cả")
+        if self.var_plan.get() not in plans:
+            self.var_plan.set("Tất cả")
+        if self.var_room.get() not in rooms:
+            self.var_room.set("Tất cả")
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
         for it in self.tree.get_children():
             self.tree.delete(it)
+        f_subj = self.var_subj.get()
+        f_plan = self.var_plan.get()
+        f_room = self.var_room.get()
+        first_iid: str | None = None
         for e in self._exams:
+            plan_label = e.get("plan_name") or e.get("session_name")
+            if f_subj != "Tất cả" and e.get("subject_name") != f_subj:
+                continue
+            if f_plan != "Tất cả" and plan_label != f_plan:
+                continue
+            if f_room != "Tất cả" and e.get("room_name") != f_room:
+                continue
             sc = f"{e['score']}" if e.get("score") is not None else "-"
+            status_txt = e.get("submission_status") or {
+                "PENDING": "Chờ giám thị",
+                "OPEN": "Được phép thi",
+            }.get(e["session_status"], e["session_status"])
+            iid = str(e["exam_session_id"])
+            if first_iid is None:
+                first_iid = iid
             self.tree.insert(
                 "",
                 tk.END,
-                iid=str(e["exam_session_id"]),
+                iid=iid,
                 values=(
                     e["exam_session_id"],
                     e["subject_name"],
-                    e["session_name"],
+                    plan_label,
+                    e.get("scheduled_at") or "-",
                     e["room_name"],
-                    e["seat_no"],
-                    e.get("exam_code") or "-",
-                    e["session_status"],
-                    e.get("submission_status") or "Chưa vào",
+                    e.get("student_code") or e["seat_no"],
+                    e.get("duration_minutes", 0),
+                    status_txt,
                     sc,
                 ),
             )
-
-    def _open_waiting_room(self, session_id: int) -> None:
-        dlg = tk.Toplevel(self)
-        dlg.title("Phòng chờ kỳ thi")
-        dlg.geometry("520x230")
-        dlg.grab_set()
-        tk.Label(
-            dlg,
-            text="Bạn đang ở phòng chờ.\nChưa thể tải đề hoặc bắt đầu khi Giám thị chưa mở ca.",
-            font=("Segoe UI", 12),
-            justify=tk.CENTER,
-        ).pack(pady=24)
-        lbl = tk.Label(dlg, text="Đang chờ Giám thị mở ca...", font=("Segoe UI", 11, "bold"), fg="#2563EB")
-        lbl.pack(pady=8)
-        ttk.Button(dlg, text="Thoát phòng chờ", command=dlg.destroy).pack(pady=12)
-
-        def poll() -> None:
-            if not dlg.winfo_exists():
-                return
-            try:
-                waiting = self.client.request(ACTIONS.JOIN_WAITING_ROOM, {"exam_session_id": session_id})
-            except Exception:
-                dlg.after(2000, poll)
-                return
-            if waiting.get("status") == "OPEN":
-                lbl.configure(text="Giám thị đã mở ca. Đang vào bài thi...", fg="#15803D")
-                dlg.after(300, dlg.destroy)
-                self.after(350, self._enter_selected_exam_after_waiting)
-                return
-            lbl.configure(text="Đang chờ Giám thị mở ca...")
-            dlg.after(2000, poll)
-
-        def stop_on_close() -> None:
-            dlg.destroy()
-
-        dlg.protocol("WM_DELETE_WINDOW", stop_on_close)
-        poll()
-
-    def _enter_selected_exam_after_waiting(self) -> None:
-        sel = self.tree.selection()
-        if not sel:
-            return
-        session_id = int(sel[0])
-
-        def _join_and_fetch() -> tuple[dict[str, Any], dict[str, Any]]:
-            join_res = self.client.request(ACTIONS.JOIN_EXAM, {"exam_session_id": session_id})
-            paper_res = self.client.request(ACTIONS.GET_EXAM_PAPER, {"exam_session_id": session_id})
-            return join_res, paper_res
-
-        def _on_ready(pair: tuple[dict[str, Any], dict[str, Any]]) -> None:
-            join_res, paper_res = pair
-            self._portal_frame.pack_forget()
-            self._active_room = _ExamRoomView(
-                self,
-                self.client,
-                join_res,
-                paper_res,
-                on_exit=self._exit_exam_room,
-            )
-            self._active_room.pack(fill=tk.BOTH, expand=True)
-
-        run_async(self, _join_and_fetch, _on_ready)
+        if first_iid:
+            self.tree.selection_set(first_iid)
 
     def _enter_selected_exam(self) -> None:
         sel = self.tree.selection()
         if not sel:
-            messagebox.showwarning("Chú ý", "Vui lòng chọn một ca thi")
+            messagebox.showwarning("Chú ý", "Vui lòng chọn môn thi / phòng thi trước khi vào thi")
             return
-        session_id = int(sel[0])
-        row = next((item for item in self._exams if item["exam_session_id"] == session_id), None)
-        if row and row.get("session_status") in ("PENDING", "WAITING"):
-            self._open_waiting_room(session_id)
-            return
+        self._start_exam_session(int(sel[0]))
 
-        def _join_and_fetch() -> tuple[dict[str, Any], dict[str, Any]]:
+    def _start_exam_session(self, session_id: int) -> None:
+        def _check_waiting_and_join() -> tuple[dict[str, Any], tuple[dict[str, Any], dict[str, Any]] | None]:
+            waiting = self.client.request(ACTIONS.JOIN_WAITING_ROOM, {"exam_session_id": session_id})
+            if not waiting.get("can_start"):
+                return waiting, None
             join_res = self.client.request(ACTIONS.JOIN_EXAM, {"exam_session_id": session_id})
             paper_res = self.client.request(ACTIONS.GET_EXAM_PAPER, {"exam_session_id": session_id})
-            return join_res, paper_res
+            return waiting, (join_res, paper_res)
 
-        def _on_ready(pair: tuple[dict[str, Any], dict[str, Any]]) -> None:
+        def _on_ready(
+            result: tuple[dict[str, Any], tuple[dict[str, Any], dict[str, Any]] | None],
+        ) -> None:
+            waiting, pair = result
+            if pair is None:
+                status = waiting.get("status")
+                if status in ("CLOSED", "ARCHIVED"):
+                    message = "Ca thi đã kết thúc."
+                elif status != "OPEN":
+                    message = "Ca thi chưa được mở. Bạn chỉ có thể bắt đầu khi giám thị cho phép."
+                else:
+                    message = "Ca thi đã hết thời gian làm bài."
+                messagebox.showinfo(
+                    "Trạng thái ca thi",
+                    message,
+                    parent=self,
+                )
+                self.refresh()
+                return
             join_res, paper_res = pair
             self._portal_frame.pack_forget()
             self._active_room = _ExamRoomView(
@@ -181,7 +193,7 @@ class StudentExamPortal(ttk.Frame):
             )
             self._active_room.pack(fill=tk.BOTH, expand=True)
 
-        run_async(self, _join_and_fetch, _on_ready)
+        run_async(self, _check_waiting_and_join, _on_ready)
 
     def _exit_exam_room(self) -> None:
         if self._active_room is not None:
@@ -200,7 +212,7 @@ class StudentExamPortal(ttk.Frame):
 
 
 class _ExamRoomView(ttk.Frame):
-    """Phòng làm bài thi trực tuyến với đồng hồ chuẩn Server và lưu từng câu ngay khi chọn."""
+    """Phòng làm bài thi tối giản, tập trung vào câu hỏi với đồng hồ chuẩn Server."""
 
     def __init__(
         self,
@@ -219,12 +231,12 @@ class _ExamRoomView(ttk.Frame):
         self.questions: list[dict[str, Any]] = paper_info.get("questions", [])
         self.current_idx = 0
         self._closed = False
+        self._shortcut_top = self.winfo_toplevel()
+        self._shortcut_bindings: list[tuple[str, str]] = []
 
-        # Đồng hồ đếm ngược neo theo time.monotonic() dựa trên remaining_sec của Server
         self._base_remaining = int(paper_info.get("remaining_sec", join_info.get("remaining_sec", 0)))
         self._base_mono = time.monotonic()
 
-        # Trạng thái cục bộ từng câu: {question_id: {"option_id": ..., "is_flagged": bool, "acked": bool}}
         self._answers: dict[int, dict[str, Any]] = {}
         for q in self.questions:
             self._answers[q["question_id"]] = {"option_id": None, "is_flagged": False, "acked": False}
@@ -250,7 +262,6 @@ class _ExamRoomView(ttk.Frame):
             on_server_merge=self._merge_from_server,
         )
 
-        # Áp dụng lại các câu chưa ack còn lưu trong pending file (nếu vừa khôi phục sau khi crash)
         for pending_it in self.queue.get_pending_snapshot():
             pqid = int(pending_it["question_id"])
             if pqid in self._answers:
@@ -264,6 +275,7 @@ class _ExamRoomView(ttk.Frame):
         self.var_flag = tk.BooleanVar(value=False)
 
         self._build_ui()
+        self._bind_shortcuts()
         self._render_question(self._find_initial_index())
         self.queue.start()
         if self.queue.pending_count() > 0:
@@ -274,77 +286,64 @@ class _ExamRoomView(ttk.Frame):
         self.after(250, self._tick_timer)
 
     def _find_initial_index(self) -> int:
-        # Khôi phục tới câu chưa trả lời đầu tiên (hoặc câu cuối đã làm)
         for idx, q in enumerate(self.questions):
             if self._answers[q["question_id"]]["option_id"] is None:
                 return idx
         return 0
 
     def _build_ui(self) -> None:
-        # ---- Thanh đầu phòng thi ----
-        top = tk.Frame(self, bg="#0F2942", padx=14, pady=10)
+        # ---- Thanh đầu phòng thi (tối giản: Thông tin + Đồng hồ + Nộp bài) ----
+        top = tk.Frame(self, bg=BG_HEADER, padx=14, pady=10)
         top.pack(fill=tk.X)
 
         info_txt = f"{self.join_info.get('subject_name', '')}  |  {self.join_info.get('session_name', '')}  |  Mã đề: {self.join_info.get('exam_code', '')}"
-        tk.Label(top, text=info_txt, font=("Segoe UI", 11, "bold"), fg="white", bg="#0F2942").pack(side=tk.LEFT)
+        tk.Label(top, text=info_txt, font=("Segoe UI", 10, "bold"), fg="white", bg=BG_HEADER).pack(side=tk.LEFT)
 
-        tk.Button(
-            top,
-            text="Nộp bài thi",
-            command=self._submit_clicked,
-            bg="#DC2626",
-            fg="white",
-            font=("Segoe UI", 10, "bold"),
-            padx=14,
-            pady=4,
-            relief=tk.FLAT,
-        ).pack(side=tk.RIGHT, padx=(10, 0))
-
-        tk.Button(
-            top,
-            text="Đồng bộ ngay",
-            command=lambda: run_async(self, self.queue.sync_now),
-            bg="#2563EB",
-            fg="white",
-            font=("Segoe UI", 9, "bold"),
-            padx=10,
-            pady=4,
-            relief=tk.FLAT,
-        ).pack(side=tk.RIGHT, padx=6)
+        make_button(top, "Nộp bài thi", self._submit_clicked, variant="danger", padx=14, pady=5).pack(side=tk.RIGHT, padx=(12, 0))
 
         self.lbl_timer = tk.Label(
             top,
             text="Còn lại: --:--",
-            font=("Segoe UI", 14, "bold"),
+            font=("Segoe UI", 13, "bold"),
             fg="#FACC15",
-            bg="#0F2942",
+            bg=BG_HEADER,
         )
-        self.lbl_timer.pack(side=tk.RIGHT, padx=16)
+        self.lbl_timer.pack(side=tk.RIGHT, padx=10)
 
         # ---- Thanh trạng thái lưu bài ----
-        save_bar = tk.Frame(self, bg="#F8FAFC", padx=14, pady=6, highlightbackground="#CBD5E1", highlightthickness=1)
+        save_bar = tk.Frame(self, bg=BG_MUTED, padx=14, pady=6, highlightbackground=BORDER_COLOR, highlightthickness=1)
         save_bar.pack(fill=tk.X)
         self.lbl_save_status = tk.Label(
             save_bar,
-            text="✔ Sẵn sàng — chọn đáp án sẽ lưu ngay lên Server",
-            font=("Segoe UI", 10, "bold"),
+            text="✔ Tự động lưu ngay khi chọn đáp án",
+            font=("Segoe UI", 9, "bold"),
             fg="#15803D",
-            bg="#F8FAFC",
+            bg=BG_MUTED,
         )
         self.lbl_save_status.pack(side=tk.LEFT)
-        self.lbl_progress = tk.Label(save_bar, text="", font=("Segoe UI", 10), fg="#334155", bg="#F8FAFC")
-        self.lbl_progress.pack(side=tk.RIGHT)
+
+        self.lbl_progress = tk.Label(save_bar, text="", font=("Segoe UI", 9, "bold"), fg="#334155", bg=BG_MUTED)
+        self.lbl_progress.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_sync_mini = make_button(
+            save_bar,
+            "Đồng bộ",
+            lambda: run_async(self, self.queue.sync_now),
+            padx=8,
+            pady=2,
+        )
+        self.btn_sync_mini.pack(side=tk.RIGHT, padx=(0, 8))
 
         # ---- Thân phòng thi: Lưới câu hỏi (trái) + Nội dung câu hỏi (phải) ----
-        body = tk.Frame(self, bg="#FFFFFF")
+        body = tk.Frame(self, bg=BG_SURFACE)
         body.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        left = ttk.LabelFrame(body, text="Danh sách câu hỏi")
+        left = ttk.LabelFrame(body, text="Câu hỏi")
         left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
 
-        nav_canvas = tk.Canvas(left, width=230, highlightthickness=0)
+        nav_canvas = tk.Canvas(left, width=225, highlightthickness=0, bg=BG_APP)
         nav_scroll = ttk.Scrollbar(left, orient=tk.VERTICAL, command=nav_canvas.yview)
-        nav_inner = tk.Frame(nav_canvas)
+        nav_inner = tk.Frame(nav_canvas, bg=BG_APP)
         nav_inner.bind("<Configure>", lambda _e: nav_canvas.configure(scrollregion=nav_canvas.bbox("all")))
         nav_canvas.create_window((0, 0), window=nav_inner, anchor="nw")
         nav_canvas.configure(yscrollcommand=nav_scroll.set)
@@ -363,15 +362,14 @@ class _ExamRoomView(ttk.Frame):
             btn.grid(row=idx // 5, column=idx % 5, padx=3, pady=3)
             self._nav_buttons[q["question_id"]] = btn
 
-        legend = tk.Frame(left, pady=6)
+        legend = tk.Frame(left, pady=6, bg=BG_APP)
         legend.pack(fill=tk.X, side=tk.BOTTOM)
-        tk.Label(legend, text="■ Xanh: Đã lưu   ■ Vàng: Chờ lưu   ⚑ Phân vân", font=("Segoe UI", 8), fg="#475569").pack()
+        tk.Label(legend, text="■ Xanh: Đã lưu   ■ Vàng: Chờ lưu   ⚑ Phân vân", font=("Segoe UI", 8), fg="#475569", bg=BG_APP).pack()
 
-        # Khu vực câu hỏi bên phải
-        right = tk.Frame(body, bg="#FFFFFF", padx=18, pady=12)
+        right = tk.Frame(body, bg=BG_SURFACE, padx=20, pady=14)
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        self.lbl_q_header = tk.Label(right, text="", font=("Segoe UI", 12, "bold"), fg="#0F172A", bg="#FFFFFF", anchor="w")
+        self.lbl_q_header = tk.Label(right, text="", font=("Segoe UI", 11, "bold"), fg="#0F172A", bg=BG_SURFACE, anchor="w")
         self.lbl_q_header.pack(fill=tk.X, pady=(0, 8))
 
         self.lbl_q_content = tk.Label(
@@ -379,7 +377,7 @@ class _ExamRoomView(ttk.Frame):
             text="",
             font=("Segoe UI", 12),
             fg="#1E293B",
-            bg="#FFFFFF",
+            bg=BG_SURFACE,
             justify=tk.LEFT,
             anchor="w",
             wraplength=680,
@@ -387,7 +385,7 @@ class _ExamRoomView(ttk.Frame):
         self.lbl_q_content.pack(fill=tk.X, pady=(0, 16))
         right.bind("<Configure>", lambda e: self.lbl_q_content.configure(wraplength=max(320, e.width - 60)))
 
-        self.opt_frame = tk.Frame(right, bg="#FFFFFF")
+        self.opt_frame = tk.Frame(right, bg=BG_SURFACE)
         self.opt_frame.pack(fill=tk.X, pady=6)
         self.opt_radios: list[tk.Radiobutton] = []
         for _ in range(4):
@@ -397,20 +395,22 @@ class _ExamRoomView(ttk.Frame):
                 variable=self.var_choice,
                 value=-1,
                 font=("Segoe UI", 11),
-                bg="#F8FAFC",
+                bg=BG_MUTED,
                 activebackground="#E0F2FE",
+                selectcolor="#DBEAFE",
                 anchor="w",
                 justify=tk.LEFT,
                 wraplength=640,
-                padx=12,
+                padx=14,
                 pady=10,
                 indicatoron=True,
+                cursor="hand2",
                 command=self._on_option_selected,
             )
             rb.pack(fill=tk.X, pady=5)
             self.opt_radios.append(rb)
 
-        ctrl_q = tk.Frame(right, bg="#FFFFFF", pady=16)
+        ctrl_q = tk.Frame(right, bg=BG_SURFACE, pady=14)
         ctrl_q.pack(fill=tk.X, side=tk.BOTTOM)
 
         tk.Checkbutton(
@@ -420,14 +420,73 @@ class _ExamRoomView(ttk.Frame):
             command=self._on_flag_toggled,
             font=("Segoe UI", 10, "bold"),
             fg="#B45309",
-            bg="#FFFFFF",
+            bg=BG_SURFACE,
+            cursor="hand2",
         ).pack(side=tk.LEFT)
 
-        ttk.Button(ctrl_q, text="Câu tiếp theo →", command=self._next_q).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(ctrl_q, text="← Câu trước", command=self._prev_q).pack(side=tk.RIGHT, padx=4)
+        make_button(ctrl_q, "Câu tiếp →", self._next_q, variant="primary").pack(side=tk.RIGHT, padx=(4, 0))
+        make_button(ctrl_q, "← Câu trước", self._prev_q).pack(side=tk.RIGHT, padx=4)
+
+    def _bind_shortcuts(self) -> None:
+        top = self._shortcut_top
+        for sequence, callback in (
+            ("<Left>", self._key_prev),
+            ("<Right>", self._key_next),
+        ):
+            binding_id = top.bind(sequence, callback, add="+")
+            if binding_id:
+                self._shortcut_bindings.append((sequence, binding_id))
+        for idx in range(4):
+            sequence = str(idx + 1)
+            binding_id = top.bind(
+                sequence,
+                lambda _e, i=idx: self._select_option_index(i),
+                add="+",
+            )
+            if binding_id:
+                self._shortcut_bindings.append((sequence, binding_id))
+
+    def _is_ui_active(self) -> bool:
+        if self._closed:
+            return False
+        try:
+            return bool(self.winfo_exists())
+        except (tk.TclError, RuntimeError):
+            return False
+
+    def _unbind_shortcuts(self) -> None:
+        for sequence, binding_id in self._shortcut_bindings:
+            try:
+                self._shortcut_top.unbind(sequence, binding_id)
+            except (tk.TclError, RuntimeError):
+                pass
+        self._shortcut_bindings.clear()
+
+    def destroy(self) -> None:
+        self._closed = True
+        self._unbind_shortcuts()
+        if hasattr(self, "queue"):
+            self.queue.stop()
+        super().destroy()
+
+    def _key_prev(self, _event: tk.Event) -> None:
+        if self._is_ui_active() and self.winfo_ismapped():
+            self._prev_q()
+
+    def _key_next(self, _event: tk.Event) -> None:
+        if self._is_ui_active() and self.winfo_ismapped():
+            self._next_q()
+
+    def _select_option_index(self, opt_idx: int) -> None:
+        if not self._is_ui_active() or not self.winfo_ismapped() or not self.questions:
+            return
+        opts = self.questions[self.current_idx].get("options", [])
+        if 0 <= opt_idx < len(opts):
+            self.var_choice.set(opts[opt_idx]["option_id"])
+            self._on_option_selected()
 
     def _render_question(self, idx: int) -> None:
-        if not self.questions:
+        if not self._is_ui_active() or not self.questions:
             return
         idx = max(0, min(idx, len(self.questions) - 1))
         self.current_idx = idx
@@ -453,6 +512,8 @@ class _ExamRoomView(ttk.Frame):
         self._refresh_nav_styles()
 
     def _refresh_nav_styles(self) -> None:
+        if not self._is_ui_active():
+            return
         answered = 0
         for idx, q in enumerate(self.questions):
             qid = q["question_id"]
@@ -479,10 +540,10 @@ class _ExamRoomView(ttk.Frame):
             else:
                 btn.configure(bg="#E2E8F0", fg="#0F172A")
 
-        self.lbl_progress.configure(text=f"Đã làm: {answered}/{len(self.questions)} câu")
+        self.lbl_progress.configure(text=f"Đã làm: {answered}/{len(self.questions)}")
 
     def _on_option_selected(self) -> None:
-        if self._closed or not self.questions:
+        if not self._is_ui_active() or not self.questions:
             return
         q = self.questions[self.current_idx]
         qid = q["question_id"]
@@ -495,7 +556,7 @@ class _ExamRoomView(ttk.Frame):
         self.queue.enqueue_answer(qid, opt_id, self.var_flag.get())
 
     def _on_flag_toggled(self) -> None:
-        if self._closed or not self.questions:
+        if not self._is_ui_active() or not self.questions:
             return
         q = self.questions[self.current_idx]
         qid = q["question_id"]
@@ -513,19 +574,24 @@ class _ExamRoomView(ttk.Frame):
 
     def _on_queue_status(self, code: str, text: str, _pending: int) -> None:
         color = {"SAVED": "#15803D", "SAVING": "#B45309", "OFFLINE": "#DC2626"}.get(code, "#334155")
+
+        def _update() -> None:
+            if self._is_ui_active():
+                self.lbl_save_status.configure(text=text, fg=color)
+
         try:
-            self.after(0, lambda: self.lbl_save_status.configure(text=text, fg=color))
-        except tk.TclError:
+            self.after(0, _update)
+        except (tk.TclError, RuntimeError):
             pass
 
     def _on_answer_acked(self, qid: int, _seq: int) -> None:
         def _upd() -> None:
-            if qid in self._answers:
+            if self._is_ui_active() and qid in self._answers:
                 self._answers[qid]["acked"] = True
                 self._refresh_nav_styles()
         try:
             self.after(0, _upd)
-        except tk.TclError:
+        except (tk.TclError, RuntimeError):
             pass
 
     def _sync_timer(self, remaining_sec: int) -> None:
@@ -534,6 +600,8 @@ class _ExamRoomView(ttk.Frame):
 
     def _merge_from_server(self, sync_res: dict[str, Any]) -> None:
         def _apply() -> None:
+            if not self._is_ui_active():
+                return
             for item in sync_res.get("answers", []):
                 qid = int(item["question_id"])
                 if qid in self._answers:
@@ -543,11 +611,11 @@ class _ExamRoomView(ttk.Frame):
             self._render_question(self.current_idx)
         try:
             self.after(0, _apply)
-        except tk.TclError:
+        except (tk.TclError, RuntimeError):
             pass
 
     def _tick_timer(self) -> None:
-        if self._closed:
+        if not self._is_ui_active():
             return
         elapsed = time.monotonic() - self._base_mono
         rem = max(0, int(self._base_remaining - elapsed))
@@ -581,6 +649,8 @@ class _ExamRoomView(ttk.Frame):
             )
 
         def _done(res: dict[str, Any]) -> None:
+            if not self._is_ui_active():
+                return
             self._closed = True
             self.queue.stop(remove_file=True)
             msg = f"Đã nộp bài thành công!\nTrạng thái: {res.get('status')}"
@@ -594,7 +664,11 @@ class _ExamRoomView(ttk.Frame):
         run_async(self, _work, _done)
 
     def handle_push(self, action: str, data: dict[str, Any]) -> None:
-        if action == ACTIONS.FORCE_SUBMIT and int(data.get("exam_session_id", 0)) == self.session_id and not self._closed:
+        if (
+            action == ACTIONS.FORCE_SUBMIT
+            and int(data.get("exam_session_id", 0)) == self.session_id
+            and self._is_ui_active()
+        ):
             self._closed = True
             self.queue.stop(remove_file=True)
             msg = "Đã hết giờ làm bài! Server đã tự động thu bài của bạn từ các đáp án đã lưu."
@@ -616,52 +690,63 @@ class ProctorDashboardFrame(ttk.Frame):
         self.after(2500, self._auto_poll)
 
     def _build_ui(self) -> None:
-        bar = tk.Frame(self, pady=8, padx=10)
+        bar = tk.Frame(self, bg=BG_APP, padx=10, pady=8)
         bar.pack(fill=tk.X)
 
-        tk.Label(bar, text="Ca thi:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        tk.Label(bar, text="Ca thi:", font=("Segoe UI", 9, "bold"), bg=BG_APP).pack(side=tk.LEFT)
         self.var_sess = tk.StringVar()
-        self.cb_sess = ttk.Combobox(bar, textvariable=self.var_sess, state="readonly", width=42)
-        self.cb_sess.pack(side=tk.LEFT, padx=8)
+        self.cb_sess = ttk.Combobox(bar, textvariable=self.var_sess, state="readonly", width=38)
+        self.cb_sess.pack(side=tk.LEFT, padx=(6, 6))
         self.cb_sess.bind("<<ComboboxSelected>>", lambda *_: self.refresh_status())
 
-        ttk.Button(bar, text="Tải lại DS", command=self._load_sessions).pack(side=tk.LEFT, padx=2)
-        tk.Button(bar, text="▶ Bắt đầu ca thi", command=self._open_session, bg="#16A34A", fg="white", font=("Segoe UI", 9, "bold"), relief=tk.FLAT, padx=10, pady=4).pack(side=tk.LEFT, padx=6)
-        tk.Button(bar, text="■ Đóng ca & Thu bài", command=self._close_session, bg="#DC2626", fg="white", font=("Segoe UI", 9, "bold"), relief=tk.FLAT, padx=10, pady=4).pack(side=tk.LEFT, padx=4)
-        ttk.Button(bar, text="Ghi nhận sự cố", command=self._log_incident).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(bar, text="Xuất biên bản (.csv)", command=self._export_proctor_report).pack(side=tk.RIGHT, padx=4)
+        make_button(bar, "↻", self._load_sessions, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_open = make_button(bar, "▶ Bắt đầu ca", self._open_session, variant="success")
+        self.btn_open.pack(side=tk.LEFT, padx=3)
+        self.btn_close = make_button(bar, "■ Đóng ca & Thu bài", self._close_session, variant="danger")
+        self.btn_close.pack(side=tk.LEFT, padx=3)
 
-        self.lbl_info = tk.Label(self, text="Chọn ca thi để giám sát", font=("Segoe UI", 10, "bold"), fg="#0F2942", anchor="w", padx=10)
+        make_button(bar, "Xuất biên bản", self._export_proctor_report).pack(side=tk.RIGHT, padx=(4, 0))
+        make_button(bar, "Ghi sự cố", self._log_incident, variant="warning").pack(side=tk.RIGHT, padx=4)
+
+        self.lbl_info = tk.Label(self, text="Chọn ca thi để giám sát", font=("Segoe UI", 10, "bold"), fg=BG_HEADER, bg=BG_APP, anchor="w", padx=10)
         self.lbl_info.pack(fill=tk.X)
 
         pane = ttk.PanedWindow(self, orient=tk.VERTICAL)
-        pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 10))
 
         f1 = ttk.LabelFrame(pane, text="Danh sách thí sinh (tự cập nhật mỗi 2.5 giây)")
         pane.add(f1, weight=3)
-        cols = ("seat", "code", "name", "exam_code", "state", "done", "saved", "submitted")
-        self.tree = ttk.Treeview(f1, columns=cols, show="headings")
-        for c, t, w in [
-            ("seat", "SBD", 50),
-            ("code", "Mã SV", 110),
-            ("name", "Họ và tên", 190),
-            ("exam_code", "Mã đề", 65),
-            ("state", "Trạng thái", 155),
-            ("done", "Đã làm", 80),
-            ("saved", "Lưu lần cuối", 150),
-            ("submitted", "Giờ nộp", 150),
-        ]:
-            self.tree.heading(c, text=t)
-            self.tree.column(c, width=w)
-        self.tree.pack(fill=tk.BOTH, expand=True)
+        self.tree = build_treeview(
+            f1,
+            [
+                ("seat", "SBD", 50),
+                ("code", "Mã SV", 110),
+                ("name", "Họ và tên", 190),
+                ("exam_code", "Mã đề", 65),
+                ("state", "Trạng thái", 155),
+                ("done", "Đã làm", 80),
+                ("saved", "Lưu lần cuối", 150),
+                ("submitted", "Giờ nộp", 150),
+            ],
+            padx=6,
+            pady=6,
+        )
 
         f2 = ttk.LabelFrame(pane, text="Nhật ký sự cố phòng thi")
         pane.add(f2, weight=1)
-        self.tree_inc = ttk.Treeview(f2, columns=("id", "sev", "sv", "desc", "time"), show="headings", height=4)
-        for c, t, w in [("id", "ID", 45), ("sev", "Mức", 80), ("sv", "Thí sinh", 130), ("desc", "Mô tả sự cố", 460), ("time", "Thời gian", 160)]:
-            self.tree_inc.heading(c, text=t)
-            self.tree_inc.column(c, width=w)
-        self.tree_inc.pack(fill=tk.BOTH, expand=True)
+        self.tree_inc = build_treeview(
+            f2,
+            [
+                ("id", "ID", 45),
+                ("sev", "Mức", 80),
+                ("sv", "Thí sinh", 130),
+                ("desc", "Mô tả sự cố", 460),
+                ("time", "Thời gian", 160),
+            ],
+            height=4,
+            padx=6,
+            pady=6,
+        )
 
     def _selected_session_id(self) -> int | None:
         raw = self.var_sess.get().strip()
@@ -677,7 +762,7 @@ class ProctorDashboardFrame(ttk.Frame):
         self._sessions = res.get("items", [])
         vals = [f"{s['id']} - {s['session_name']} ({s['room_name']}) [{s['status']}]" for s in self._sessions]
         self.cb_sess.configure(values=vals)
-        if vals and not self.var_sess.get():
+        if vals and self.var_sess.get() not in vals:
             self.var_sess.set(vals[0])
         self.refresh_status()
 
@@ -694,10 +779,14 @@ class ProctorDashboardFrame(ttk.Frame):
 
     def _render_status(self, res: dict[str, Any]) -> None:
         sess = res.get("session", {})
+        status = sess.get("status", "")
+        self.btn_open.configure(state=tk.NORMAL if status in ("PENDING", "WAITING") else tk.DISABLED)
+        self.btn_close.configure(state=tk.NORMAL if status == "OPEN" else tk.DISABLED)
+
         rem = int(sess.get("remaining_sec", 0))
         m, s = divmod(rem, 60)
         self.lbl_info.configure(
-            text=f"Trạng thái: {sess.get('status')}  |  Học phần: {sess.get('subject_name')}  |  Bắt đầu: {sess.get('started_at') or '-'}  |  Còn lại: {m:02d}:{s:02d}"
+            text=f"Trạng thái: {status}  |  Học phần: {sess.get('subject_name')}  |  Bắt đầu: {sess.get('started_at') or '-'}  |  Còn lại: {m:02d}:{s:02d}"
         )
         for it in self.tree.get_children():
             self.tree.delete(it)
@@ -754,15 +843,34 @@ class ProctorDashboardFrame(ttk.Frame):
         sid = self._selected_session_id()
         if not sid:
             return
-        desc = simpledialog.askstring("Ghi nhận sự cố", "Mô tả sự cố phòng thi:", parent=self)
-        if not desc:
-            return
-        sev = simpledialog.askstring("Mức độ", "Nhập mức độ (LOW / MEDIUM / HIGH):", initialvalue="MEDIUM", parent=self) or "MEDIUM"
-        run_async(
-            self,
-            lambda: self.client.request(ACTIONS.INCIDENT_LOG, {"exam_session_id": sid, "severity": sev.upper(), "description": desc}),
-            lambda _: self.refresh_status(),
+        dlg = tk.Toplevel(self)
+        dlg.title("Ghi nhận sự cố phòng thi")
+        dlg.geometry("440x210")
+        dlg.grab_set()
+
+        v_sev = tk.StringVar(value="MEDIUM")
+        tk.Label(dlg, text="Mức độ:").grid(row=0, column=0, sticky=tk.W, padx=12, pady=8)
+        ttk.Combobox(dlg, textvariable=v_sev, values=["LOW", "MEDIUM", "HIGH"], state="readonly", width=14).grid(
+            row=0, column=1, sticky=tk.W, padx=8, pady=8
         )
+        tk.Label(dlg, text="Mô tả sự cố:").grid(row=1, column=0, sticky=tk.NW, padx=12, pady=6)
+        txt = tk.Text(dlg, height=4, width=36)
+        txt.grid(row=1, column=1, padx=8, pady=6)
+
+        def _submit() -> None:
+            desc = txt.get("1.0", tk.END).strip()
+            if not desc:
+                messagebox.showwarning("Thiếu thông tin", "Vui lòng nhập mô tả sự cố.", parent=dlg)
+                return
+            severity = v_sev.get()
+            run_async(
+                dlg,
+                lambda: self.client.request(ACTIONS.INCIDENT_LOG, {"exam_session_id": sid, "severity": severity, "description": desc}),
+                lambda _: (dlg.destroy(), self.refresh_status()),
+                lambda e: messagebox.showerror("Lỗi", format_err(e), parent=dlg),
+            )
+
+        ttk.Button(dlg, text="Lưu sự cố", command=_submit).grid(row=2, column=1, sticky=tk.E, padx=8, pady=10)
 
     def _export_proctor_report(self) -> None:
         sid = self._selected_session_id()

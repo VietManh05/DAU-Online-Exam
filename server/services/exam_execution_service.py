@@ -8,11 +8,20 @@ import threading
 from datetime import timedelta
 from typing import Any, Callable
 
-from common.constants import EARLY_OPEN_MINUTES, LATE_OPEN_MINUTES, LATE_ENTRY_MINUTES, SUBMIT_GRACE_SEC
+from common.constants import (
+    EARLY_OPEN_MINUTES,
+    LATE_ENTRY_MINUTES,
+    LATE_OPEN_MINUTES,
+    ROLE_DAO_TAO,
+    ROLE_GIAM_THI,
+    ROLE_KHAO_THI,
+    SUBMIT_GRACE_SEC,
+)
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso, now_utc, parse_iso
 from server.db_manager import DatabaseManager
 from server.services.grading_archive_service import grade_submission_in_tx
+from server.services.subject_exam_service import fisher_yates_shuffle
 from server.services.user_service import UserService
 from server.session_middleware import SessionInfo
 
@@ -113,6 +122,15 @@ class ExamExecutionService:
             actor.user_id, actor.username, ip_addr, "SESSION_OPEN", "session", str(session_id),
             f"started_at={started_at}, end_at={end_at}",
         )
+        candidates = self.db.query_all(
+            "SELECT student_id FROM exam_registrations WHERE exam_session_id=?",
+            (session_id,),
+        )
+        self.user_service.notify_users(
+            [row["student_id"] for row in candidates], "SESSION_OPEN", "Ca thi đã mở",
+            f"Ca {sess['session_name']} đã bắt đầu. Thời gian kết thúc dự kiến: {end_at}",
+            "exam_session", str(session_id),
+        )
         return {
             "exam_session_id": session_id,
             "status": "OPEN",
@@ -123,10 +141,13 @@ class ExamExecutionService:
 
     def get_session_status(
         self,
+        actor: SessionInfo,
         data: dict[str, Any],
         online_user_ids: set[int] | None = None,
     ) -> dict[str, Any]:
         """Giám sát ca thi thời gian thực cho Giám thị."""
+        if actor.role not in (ROLE_GIAM_THI, ROLE_KHAO_THI, ROLE_DAO_TAO):
+            raise ProtocolError(ERR.FORBIDDEN, "Không có quyền giám sát ca thi")
         session_id = int(data.get("exam_session_id", 0))
         sess = self.db.query_one(
             """
@@ -143,6 +164,8 @@ class ExamExecutionService:
         )
         if not sess:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        if actor.role == ROLE_GIAM_THI and sess["proctor_id"] != actor.user_id:
+            raise ProtocolError(ERR.FORBIDDEN, "Bạn không được phân công giám sát ca thi này")
 
         online_ids = online_user_ids or set()
         candidates = self.db.query_all(
@@ -206,7 +229,7 @@ class ExamExecutionService:
         sess = self.db.query_one("SELECT * FROM exam_sessions WHERE id = ?", (session_id,))
         if not sess:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
-        if sess["proctor_id"] is not None and sess["proctor_id"] != actor.user_id:
+        if actor.role != ROLE_GIAM_THI or sess["proctor_id"] != actor.user_id:
             raise ProtocolError(ERR.FORBIDDEN, "Bạn không phải Giám thị của ca thi này")
         if sess["status"] in ("CLOSED", "ARCHIVED"):
             return {"exam_session_id": session_id, "status": sess["status"], "auto_submitted": 0}
@@ -220,6 +243,15 @@ class ExamExecutionService:
             actor.user_id, actor.username, ip_addr, "SESSION_CLOSE", "session", str(session_id),
             f"Thu {len(closed_items)} bài chưa nộp",
         )
+        candidates = self.db.query_all(
+            "SELECT student_id FROM exam_registrations WHERE exam_session_id=?",
+            (session_id,),
+        )
+        self.user_service.notify_users(
+            [row["student_id"] for row in candidates], "SESSION_CLOSE", "Ca thi đã kết thúc",
+            f"Ca {sess['session_name']} đã đóng. Bài đang làm đã được thu tự động.",
+            "exam_session", str(session_id),
+        )
         return {"exam_session_id": session_id, "status": "CLOSED", "auto_submitted": len(closed_items)}
 
     def log_incident(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
@@ -231,8 +263,11 @@ class ExamExecutionService:
             raise ProtocolError(ERR.INVALID_PARAM, "Mức độ sự cố phải là LOW/MEDIUM/HIGH")
         if not session_id or not desc:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu ca thi hoặc mô tả sự cố")
-        if not self.db.query_one("SELECT id FROM exam_sessions WHERE id = ?", (session_id,)):
+        session = self.db.query_one("SELECT id, proctor_id FROM exam_sessions WHERE id = ?", (session_id,))
+        if not session:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        if actor.role != ROLE_GIAM_THI or session["proctor_id"] != actor.user_id:
+            raise ProtocolError(ERR.FORBIDDEN, "Bạn không được phân công coi ca thi này")
 
         inc_id = self.db.execute(
             """
@@ -245,6 +280,10 @@ class ExamExecutionService:
             actor.user_id, actor.username, ip_addr, "INCIDENT_LOG", "session", str(session_id),
             f"[{severity}] {desc}",
         )
+        self.user_service.notify_role(
+            ROLE_KHAO_THI, "INCIDENT_LOG", "Có sự cố coi thi mới",
+            f"Ca #{session_id} · {severity}: {desc}", "exam_session", str(session_id),
+        )
         return {"id": inc_id, "exam_session_id": session_id, "severity": severity}
 
     # -------------------- SINH VIÊN LÀM BÀI THI --------------------
@@ -255,8 +294,8 @@ class ExamExecutionService:
             SELECT es.id AS exam_session_id, es.session_name, es.status AS session_status,
                    es.started_at, es.end_at, es.results_published,
                    p.name AS plan_name, p.scheduled_at, p.duration_minutes,
-                   s.code AS subject_code, s.name AS subject_name,
-                   er.room_name, reg.seat_no, ec.code AS exam_code,
+                   s.id AS subject_id, s.code AS subject_code, s.name AS subject_name,
+                   er.room_name, reg.seat_no, st.student_code, ec.code AS exam_code,
                    sub.id AS submission_id, sub.status AS submission_status, sub.submitted_at,
                    CASE WHEN res.published = 1 THEN res.score ELSE NULL END AS score,
                    CASE WHEN res.published = 1 THEN res.correct_count ELSE NULL END AS correct_count,
@@ -266,6 +305,7 @@ class ExamExecutionService:
             JOIN exam_plans p ON p.id = es.plan_id
             JOIN subjects s ON s.id = p.subject_id
             JOIN exam_rooms er ON er.id = es.room_id
+            LEFT JOIN students st ON st.user_id = reg.student_id
             LEFT JOIN exam_codes ec ON ec.id = reg.exam_code_id
             LEFT JOIN submissions sub ON sub.exam_session_id = es.id AND sub.student_id = reg.student_id
             LEFT JOIN results res ON res.submission_id = sub.id
@@ -279,13 +319,13 @@ class ExamExecutionService:
         return {"items": rows}
 
     def join_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        """Sinh viên vào phòng thi (hoặc vào lại sau khi rớt mạng/sập Client)."""
+        """Chỉ cho sinh viên bắt đầu hoặc tiếp tục bài thi sau khi giám thị mở ca."""
         session_id = int(data.get("exam_session_id", 0))
         reg = self.db.query_one(
             """
             SELECT reg.*, es.status AS session_status, es.opened_at, es.started_at, es.end_at,
                    es.session_name, ec.code AS exam_code, p.duration_minutes, p.scheduled_at,
-                   s.name AS subject_name
+                   p.exam_id, s.name AS subject_name
             FROM exam_registrations reg
             JOIN exam_sessions es ON es.id = reg.exam_session_id
             JOIN exam_plans p ON p.id = es.plan_id
@@ -305,35 +345,100 @@ class ExamExecutionService:
         if sub and sub["status"] in ("SUBMITTED", "AUTO_SUBMITTED"):
             raise ProtocolError(ERR.ALREADY_SUBMITTED, "Bạn đã nộp bài cho ca thi này")
 
-        if reg["session_status"] == "PENDING":
-            raise ProtocolError(ERR.EXAM_NOT_STARTED, "Ca thi chưa được Giám thị mở")
         if reg["session_status"] in ("CLOSED", "ARCHIVED"):
             raise ProtocolError(ERR.EXAM_ENDED, "Ca thi đã kết thúc")
+        if reg["session_status"] != "OPEN":
+            raise ProtocolError(ERR.INVALID_STATE, "Chỉ được bắt đầu thi sau khi giám thị mở ca")
 
+        now_dt = now_utc()
+        now = now_iso()
+        session_end_at = reg["end_at"]
         if sub is None:
             opened_at_raw = reg["opened_at"] or reg["started_at"]
             if not opened_at_raw:
-                raise ProtocolError(ERR.EXAM_NOT_STARTED, "Ca thi chưa ghi nhận thời điểm mở")
+                raise ProtocolError(ERR.INVALID_STATE, "Giám thị chưa xác nhận mở ca thi")
             opened_at = parse_iso(opened_at_raw)
-            if now_utc() > opened_at + timedelta(minutes=LATE_ENTRY_MINUTES):
+            if now_dt > opened_at + timedelta(minutes=LATE_ENTRY_MINUTES):
                 raise ProtocolError(ERR.EXAM_ENDED, f"Đã quá thời hạn vào thi ({LATE_ENTRY_MINUTES} phút)")
 
-        rem = _remaining_seconds(reg["end_at"])
+        rem = _remaining_seconds(session_end_at)
         if rem <= 0:
             raise ProtocolError(ERR.EXAM_ENDED, "Đã hết thời gian làm bài")
 
-        if not reg["exam_code_id"]:
-            raise ProtocolError(ERR.INVALID_STATE, "Chưa được gán mã đề thi")
+        exam_code_id = reg["exam_code_id"]
+        exam_code_str = reg["exam_code"] or ""
 
-        now = now_iso()
         if sub is None:
+            exam_id = reg["exam_id"]
+            if exam_id:
+                eq_rows = self.db.query_all(
+                    """SELECT eq.question_id, eq.points, q.content, q.topic
+                       FROM exam_questions eq JOIN question_bank q ON q.id=eq.question_id
+                       WHERE eq.exam_id = ? ORDER BY eq.position ASC""",
+                    (exam_id,),
+                )
+            else:
+                eq_rows = []
+
             with self.db.transaction() as conn:
+                if eq_rows:
+                    personal_code = f"SV-{session_id}-{actor.user_id}"
+                    existing_ec = conn.execute(
+                        "SELECT id, code FROM exam_codes WHERE exam_id = ? AND code = ?",
+                        (exam_id, personal_code),
+                    ).fetchone()
+                    if existing_ec:
+                        exam_code_id = existing_ec["id"]
+                        exam_code_str = existing_ec["code"]
+                    else:
+                        cur_ec = conn.execute(
+                            "INSERT INTO exam_codes (exam_id, code, created_by, created_at) VALUES (?, ?, ?, ?)",
+                            (exam_id, personal_code, actor.user_id, now),
+                        )
+                        exam_code_id = cur_ec.lastrowid
+                        exam_code_str = personal_code
+                        for disp, eq in enumerate(fisher_yates_shuffle(eq_rows), start=1):
+                            qid = eq["question_id"]
+                            opts = conn.execute(
+                                "SELECT id, is_correct, content FROM question_options WHERE question_id = ? ORDER BY option_order",
+                                (qid,),
+                            ).fetchall()
+                            correct_opt = next(o["id"] for o in opts if o["is_correct"] == 1)
+                            shuffled_opts = [o["id"] for o in fisher_yates_shuffle(list(opts))]
+                            options_by_id = {int(o["id"]): o for o in opts}
+                            options_snapshot = [
+                                {
+                                    "option_id": int(option_id),
+                                    "content": str(options_by_id[int(option_id)]["content"]),
+                                }
+                                for option_id in shuffled_opts
+                            ]
+                            conn.execute(
+                                """
+                                INSERT INTO exam_code_questions
+                                    (exam_code_id, question_id, display_order, option_order_json, correct_option_id, points,
+                                     question_content, question_topic, options_snapshot)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    exam_code_id, qid, disp, json.dumps(shuffled_opts), correct_opt, eq["points"],
+                                    eq["content"], eq["topic"],
+                                    json.dumps(options_snapshot, ensure_ascii=False),
+                                ),
+                            )
+                    conn.execute(
+                        "UPDATE exam_registrations SET exam_code_id = ? WHERE exam_session_id = ? AND student_id = ?",
+                        (exam_code_id, session_id, actor.user_id),
+                    )
+                elif not exam_code_id:
+                    raise ProtocolError(ERR.INVALID_STATE, "Đề thi chưa có câu hỏi")
+
                 cur = conn.execute(
                     """
                     INSERT INTO submissions (exam_session_id, student_id, exam_code_id, status, last_seq, started_at, saved_at)
                     VALUES (?, ?, ?, 'IN_PROGRESS', 0, ?, ?)
                     """,
-                    (session_id, actor.user_id, reg["exam_code_id"], now, now),
+                    (session_id, actor.user_id, exam_code_id, now, now),
                 )
                 sub_id = cur.lastrowid
             last_seq = 0
@@ -342,6 +447,9 @@ class ExamExecutionService:
         else:
             sub_id = sub["id"]
             last_seq = sub["last_seq"]
+            exam_code_id = sub["exam_code_id"]
+            ec_row = self.db.query_one("SELECT code FROM exam_codes WHERE id = ?", (exam_code_id,))
+            exam_code_str = ec_row["code"] if ec_row else exam_code_str
             saved_answers = self.db.query_all(
                 """
                 SELECT question_id, selected_option_id AS option_id, is_flagged, seq, saved_at
@@ -356,16 +464,16 @@ class ExamExecutionService:
             actor.user_id, actor.username, ip_addr,
             "JOIN_EXAM_RESUME" if resumed else "JOIN_EXAM",
             "session", str(session_id),
-            f"submission_id={sub_id}, exam_code={reg['exam_code']}",
+            f"submission_id={sub_id}, exam_code={exam_code_str}",
         )
         return {
             "submission_id": sub_id,
             "exam_session_id": session_id,
             "session_name": reg["session_name"],
             "subject_name": reg["subject_name"],
-            "exam_code_id": reg["exam_code_id"],
-            "exam_code": reg["exam_code"],
-            "end_at": reg["end_at"],
+            "exam_code_id": exam_code_id,
+            "exam_code": exam_code_str,
+            "end_at": session_end_at,
             "remaining_sec": rem,
             "last_seq": last_seq,
             "resumed": resumed,
@@ -438,39 +546,39 @@ class ExamExecutionService:
         q_rows = self.db.query_all(
             """
             SELECT ecq.question_id, ecq.display_order, ecq.option_order_json, ecq.points,
-                   q.content, q.topic
+                   ecq.question_content AS content, ecq.question_topic AS topic,
+                   ecq.options_snapshot
             FROM exam_code_questions ecq
-            JOIN question_bank q ON q.id = ecq.question_id
             WHERE ecq.exam_code_id = ?
             ORDER BY ecq.display_order ASC
             """,
             (sub["exam_code_id"],),
         )
-        q_ids = [r["question_id"] for r in q_rows]
-        opt_map: dict[int, dict[str, Any]] = {}
-        if q_ids:
-            placeholders = ",".join("?" for _ in q_ids)
-            # Chỉ lấy id, question_id, content — TUYỆT ĐỐI KHÔNG lấy is_correct
-            opts = self.db.query_all(
-                f"SELECT id, question_id, content FROM question_options WHERE question_id IN ({placeholders})",
-                tuple(q_ids),
-            )
-            for o in opts:
-                opt_map[o["id"]] = o
-
         labels = ["A", "B", "C", "D"]
         questions_out: list[dict[str, Any]] = []
         for qr in q_rows:
-            opt_ids = json.loads(qr["option_order_json"])
+            try:
+                visible_option_ids = [int(option_id) for option_id in json.loads(qr["option_order_json"])]
+                snapshot = json.loads(qr["options_snapshot"] or "[]")
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ProtocolError(
+                    ERR.SERVER_ERROR, "Mã đề thiếu bản chụp nội dung câu hỏi"
+                ) from exc
+            snapshot_by_id = {
+                int(option["option_id"]): option for option in snapshot
+            }
             opts_out = []
-            for idx, oid in enumerate(opt_ids):
-                o = opt_map.get(oid)
-                if o:
-                    opts_out.append({
-                        "option_id": o["id"],
-                        "label": labels[idx] if idx < 4 else str(idx + 1),
-                        "content": o["content"],
-                    })
+            for idx, oid in enumerate(visible_option_ids):
+                option = snapshot_by_id.get(oid)
+                if option is None:
+                    raise ProtocolError(
+                        ERR.SERVER_ERROR, "Mã đề thiếu bản chụp nội dung phương án"
+                    )
+                opts_out.append({
+                    "option_id": oid,
+                    "label": labels[idx] if idx < 4 else str(idx + 1),
+                    "content": option.get("content", ""),
+                })
             questions_out.append({
                 "question_id": qr["question_id"],
                 "display_order": qr["display_order"],
@@ -538,11 +646,17 @@ class ExamExecutionService:
 
         flag_param = 1 if is_flagged else 0
         with self.db.transaction() as conn:
+            # Update the parent row first so the state check, last_seq update,
+            # and saved_at timestamp happen in one statement. RETURNING avoids
+            # a second read while retaining the serialized sequence value.
             sub = conn.execute(
-                "SELECT id, status, last_seq FROM submissions WHERE id = ?",
-                (sub_pre["id"],),
+                """UPDATE submissions
+                   SET last_seq = MAX(last_seq, ?), saved_at = ?
+                   WHERE id = ? AND status = 'IN_PROGRESS'
+                   RETURNING id, last_seq""",
+                (seq, now, sub_pre["id"]),
             ).fetchone()
-            if not sub or sub["status"] != "IN_PROGRESS":
+            if not sub:
                 raise ProtocolError(ERR.ALREADY_SUBMITTED, "Bài thi đã nộp, không thể sửa đáp án")
 
             if is_flagged is None:
@@ -573,11 +687,7 @@ class ExamExecutionService:
                     (sub["id"], question_id, option_id, flag_param, seq, now),
                 )
 
-            new_last_seq = max(int(sub["last_seq"]), seq)
-            conn.execute(
-                "UPDATE submissions SET last_seq = ?, saved_at = ? WHERE id = ?",
-                (new_last_seq, now, sub["id"]),
-            )
+            new_last_seq = int(sub["last_seq"])
 
         return {
             "saved_seq": seq,

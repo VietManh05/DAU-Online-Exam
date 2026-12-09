@@ -1,46 +1,34 @@
-# TIẾN ĐỘ PHASE
+# Tiến độ hệ thống
 
-## Phase 0 – Khung dự án
-- Trạng thái: hoàn thành
-- Đã có khung JSON 4-byte length/big-endian và truyền file chunk ở `common/protocol.py`.
-- Đã thêm vai trò `KHOA`, đọc `config.json`, `.gitignore` và giả định mặc định.
-- Xác minh: `tests/test_protocol.py` 6 test xanh; `tests/check_no_web.py` PASS.
+**Cập nhật:** 2026-12-09
+**Trạng thái phát hành:** `NOT READY` — automated regression and paced 100-client save gate pass; manual role-by-role GUI and physical two-machine LAN acceptance remain open.
 
-## Phase 1 – Server nền tảng
-- Trạng thái: hoàn thành
-- WAL, SQLite, login, RBAC, phiên một tài khoản một phiên và vai trò `KHOA` đã được xác minh.
+## Trạng thái theo nhóm
 
-## Phase 2 – Ngân hàng
-- Trạng thái: hoàn thành
-- Parser `.xlsx/.csv/.docx`, validate dòng, thống kê mức độ và generator 1000 câu đã được tạo.
+- **Nền tảng:** Client/Server Python qua TCP, framing JSON, SQLite WAL, phiên đăng nhập và RBAC.
+- **Ngân hàng câu hỏi:** import CSV/XLSX/DOCX, kiểm tra dữ liệu, phân loại độ khó và sinh đề theo tỷ lệ.
+- **Duyệt yêu cầu và đề:** luồng Giảng viên → Phòng Đào tạo → Khoa → Trưởng Khoa; đề có version và lịch sử sinh.
+- **Tổ chức thi:** Khảo thí lập lịch từ yêu cầu đã tiếp nhận, bố trí phòng/ca, thí sinh và giám thị; có kiểm tra trùng lịch/sức chứa và khóa cấu hình.
+- **Làm bài:** phòng chờ, giám thị mở ca, lưu đáp án có ACK, khôi phục bài và tự nộp khi hết giờ.
+- **Kết quả:** chấm ở Server, duyệt/công bố điểm, phúc khảo, báo cáo và lưu trữ ca đã đóng.
+- **Tài khoản:** có migration role Trưởng Khoa, phạm vi Khoa, lockout theo tài khoản và nhập danh sách qua giao diện Phòng Đào tạo.
 
-## Phase 3 – Luồng duyệt
-- Trạng thái: hoàn thành
-- Yêu cầu kỳ thi có state `NHAP -> CHO_PDT_DUYET -> DA_DUYET -> DA_TAO_DE` và nhánh `BI_TU_CHOI`.
+Các điểm trên mô tả implementation trong working tree, không thay thế kết quả nghiệm thu. Bảng đối chiếu finding hiện tại nằm ở [QA v2 reconciliation](qa_v2/11_CURRENT_WORKTREE_RECONCILIATION.md); các báo cáo `docs/qa_v2/00`–`10` giữ lại snapshot trước đó.
 
-## Phase 4 – Tạo đề
-- Trạng thái: hoàn thành
-- Tỉ lệ làm tròn 30/50 câu, sinh 4–6 đề, seed và xáo thứ tự đã có test.
+## Kiểm tra và bằng chứng
 
-## Phase 5 – Xếp lịch
-- Trạng thái: hoàn thành
-- Kế hoạch, phòng/ca, giám thị, gán sinh viên và chống trùng lịch đã dùng service hiện có.
+- `python tests/check_no_web.py`: PASS — đường Client/Server không dùng giao thức web; AI provider outbound vẫn nằm riêng ở Server.
+- `python -m pytest -q`: **61 passed in 47.00s** trên working tree hiện tại, gồm workflow TCP, migration, classification, lifecycle GUI và test tải tích hợp.
+- `python tests/load_test.py` lặp 3 lần độc lập: **100 clients, 5,000 SAVE_ANSWER, 100 results mỗi lần; average 5.90–6.64 ms, p95 13.34–14.86 ms, 23.78–24.08 s** (khoảng 208–210 lần lưu/giây). Ngưỡng average `< 100 ms` đạt ổn định trên máy rảnh. Bài tải dùng nhịp trả lời tuần tự 360–480 ms để giữ request rate ổn định; durability vẫn `synchronous=FULL`, không gom ACK. Lỗi nội bộ gián đoạn gặp trước đó không tái hiện trong 11 lần chạy độc lập và không bắt được traceback; cần theo dõi nếu máy chủ chịu tải CPU nặng đồng thời.
+- Hồi quy release-blocker: nội dung đề đã duyệt/bàn giao đọc từ snapshot bất biến (schema v16) và không đổi khi câu hỏi/phương án sống bị sửa, kể cả dữ liệu đề cũ được backfill khi nâng cấp từ v15; giảng viên chỉ thao tác học phần hiện được phân công (kể cả `QUESTION_IMPORT`); tài khoản gắn cờ `must_change_password` bị chặn nghiệp vụ tới khi đổi mật khẩu, bao gồm tài khoản legacy còn dùng mật khẩu mặc định; cả hai AI provider từ chối endpoint không phải HTTPS. Các case nằm trong `tests/test_exam_workflow.py`, `tests/test_exam_flow.py` và `tests/test_release_blockers.py`.
+- GUI smoke luồng AI (FakeProvider, không phải AI thật): Khoa tạo/chạy job, Giảng viên mở cửa sổ duyệt và xác nhận gợi ý; DB ghi nhận `AI_CONFIRMED`. Đây là kiểm thử tự động, không thay thế click-through thủ công.
+- Test Tk lifecycle và E2E TCP tự động đã chạy trong suite; click-through thủ công đủ vai trò, chụp ảnh UI và chạy trên ít nhất hai máy LAN vẫn chưa có bằng chứng.
 
-## Phase 6 – Thi và tự lưu
-- Trạng thái: hoàn thành
-- Phòng chờ, mở ca, gán mã đề cố định, lưu/ACK, heartbeat, khôi phục bài và hết giờ tự nộp đã được xác minh.
+## Mục còn mở
 
-## Phase 7 – Giám sát và kết quả
-- Trạng thái: hoàn thành
-- Giám sát phòng, đóng ca, chấm và xuất báo cáo có trong hệ thống.
+- Hoàn tất click-through GUI đủ tám vai trò và xác nhận recipient thông báo trên UI theo [checklist nghiệm thu thủ công](qa_v2/13_MANUAL_ACCEPTANCE.md).
+- Nghiệm thu LAN vật lý trên hai máy theo checklist đó.
+- Pause/resume, mở ca ngoài khung giờ, lưu nháp yêu cầu, và publish/reschedule/cancel lịch được ghi nhận ngoài scope của workflow hiện tại trong [assumptions](ASSUMPTIONS.md); cần đặc tả sản phẩm nếu scope thay đổi.
+- Huy hiệu số chưa đọc đã có trong header; xác nhận recipient cho toàn bộ workflow qua GUI vẫn chưa chạy.
 
-## Phase 8 – Kiểm thử và tài liệu
-- Trạng thái: hoàn thành
-- Lệnh seed:
-  `python -m server.seed`
-- Mô phỏng 30 Client:
-  `python -m tools.simulate_students` -> `{'clients': 30, 'errors': 0}`
-- Kiểm tra giao thức web:
-  `python tests/check_no_web.py` -> PASS
-- Kiểm thử:
-  `python -m pytest -q` -> `24 passed`
+Không đánh dấu sẵn sàng phát hành cho tới khi các gate trên có bằng chứng mới và không còn blocker.

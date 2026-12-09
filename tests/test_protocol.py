@@ -31,6 +31,7 @@ from server.file_transfer import FileTransferManager
 from server.seed import seed_database
 from server.socket_server import SocketServer
 from client.socket_client import ClientError, SocketClient
+from tests.socket_test_support import login_test
 
 
 def test_framing_10000_random_packets_socketpair() -> None:
@@ -154,7 +155,7 @@ def test_file_transfer_20mb_and_corrupt_checksum(tmp_path: Path) -> None:
     client = SocketClient()
     try:
         client.connect("127.0.0.1", srv.port)
-        client.login("gv01", "123456")
+        login_test(client, "gv01", "123456")
 
         # 1. File hợp lệ 20 MB (.csv để qua kiểm tra đuôi file)
         big_file = tmp_path / "big_20mb.csv"
@@ -219,7 +220,7 @@ def test_download_report_over_socket(tmp_path: Path) -> None:
     client = SocketClient()
     try:
         client.connect("127.0.0.1", srv.port)
-        client.login("khaothi01", "123456")
+        login_test(client, "khaothi01", "123456")
 
         dest = tmp_path / "client_out" / "score_report.csv"
         saved_path = client.download_report(

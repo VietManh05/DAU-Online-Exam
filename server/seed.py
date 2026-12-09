@@ -101,12 +101,56 @@ def generate_sample_files(samples_dir: Path = SAMPLES_DIR) -> None:
         doc_txt.add_paragraph("")
     doc_txt.save(samples_dir / "cau_hoi_mau_15_vanban.docx")
 
-    # 5. CSV sinh viên mẫu
+    # 5. CSV & XLSX sinh viên mẫu
+    sv_rows = [
+        [idx, f"21512290{idx:02d}", f"Sinh viên Nhập File {idx:02d}", "21CT1", "CNTT", f"svnhap{idx:02d}@dau.edu.vn"]
+        for idx in range(1, 6)
+    ]
     with open(samples_dir / "sinh_vien_mau.csv", "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["STT", "Mã SV", "Họ tên", "Lớp", "Khoa", "Email"])
-        for idx in range(1, 6):
-            w.writerow([idx, f"21512290{idx:02d}", f"Sinh viên Nhập File {idx:02d}", "21CT1", "CNTT", f"svnhap{idx:02d}@dau.edu.vn"])
+        w.writerows(sv_rows)
+
+    wb_sv = openpyxl.Workbook()
+    ws_sv = wb_sv.active
+    ws_sv.title = "SinhVienMau"
+    ws_sv.append(["STT", "Mã SV", "Họ tên", "Lớp", "Khoa", "Email"])
+    for sr in sv_rows:
+        ws_sv.append(sr)
+    wb_sv.save(samples_dir / "sinh_vien_mau.xlsx")
+
+    # 6. XLSX giảng viên mẫu
+    wb_gv = openpyxl.Workbook()
+    ws_gv = wb_gv.active
+    ws_gv.title = "GiangVienMau"
+    ws_gv.append(["STT", "Mã GV", "Họ tên", "Bộ môn", "Khoa", "Email"])
+    for idx in range(1, 4):
+        ws_gv.append([idx, f"GV10{idx}", f"Giảng viên Nhập File {idx:02d}", "Mạng máy tính", "Công nghệ thông tin", f"gvnhap{idx:02d}@dau.edu.vn"])
+    wb_gv.save(samples_dir / "giang_vien_mau.xlsx")
+
+    # 7. 3 file Excel mẫu theo 3 mức độ (Dễ / Vừa / Khó) cho Khoa
+    for fname, label, count in (
+        ("cau_hoi_de_mau.xlsx", "Dễ", 15),
+        ("cau_hoi_vua_mau.xlsx", "TB", 10),
+        ("cau_hoi_kho_mau.xlsx", "Khó", 5),
+    ):
+        wb_lvl = openpyxl.Workbook()
+        ws_lvl = wb_lvl.active
+        ws_lvl.title = label
+        ws_lvl.append(["STT", "Câu hỏi", "A", "B", "C", "D", "Đáp án đúng", "Mức độ"])
+        for i in range(1, count + 1):
+            ans = ["A", "B", "C", "D"][(i - 1) % 4]
+            ws_lvl.append([
+                i,
+                f"Câu {label} mẫu số {i}: Giao thức nào hoạt động ổn định theo hướng kết nối?",
+                "TCP" if ans == "A" else "UDP",
+                "TCP" if ans == "B" else "ICMP",
+                "TCP" if ans == "C" else "ARP",
+                "TCP" if ans == "D" else "RIP",
+                ans,
+                label,
+            ])
+        wb_lvl.save(samples_dir / fname)
 
 
 def seed_database(db: DatabaseManager) -> None:
@@ -127,9 +171,10 @@ def seed_database(db: DatabaseManager) -> None:
 
         # 2. Tài khoản cán bộ + giảng viên + giám thị
         staff = [
-            ("admin", "Quản trị viên DAU", "admin@dau.edu.vn", ROLE_ADMIN, 0),
+            ("admin", "Quản trị viên Hệ thống", "admin@dau.edu.vn", ROLE_ADMIN, 0),
             ("daotao01", "Cán bộ Phòng Đào tạo", "daotao01@dau.edu.vn", ROLE_DAO_TAO, 0),
-            ("khoa01", "Cán bộ Khoa", "khoa01@dau.edu.vn", ROLE_KHOA, 0),
+            ("khoa", "Cán bộ Khoa", "khoa@dau.edu.vn", ROLE_KHOA, 0),
+            ("khoa01", "Cán bộ Khoa CNTT", "khoa01@dau.edu.vn", ROLE_KHOA, 0),
             ("truongkhoa01", "Trưởng Khoa Công nghệ thông tin", "truongkhoa01@dau.edu.vn", ROLE_TRUONG_KHOA, 0),
             ("khaothi01", "Cán bộ Phòng Khảo thí", "khaothi01@dau.edu.vn", ROLE_KHAO_THI, 0),
             ("gv01", "TS. Nguyễn Văn Giảng", "gv01@dau.edu.vn", ROLE_GIANG_VIEN, 0),
@@ -140,8 +185,9 @@ def seed_database(db: DatabaseManager) -> None:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO users
-                    (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active,
+                     must_change_password, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
                 """,
                 (uname, pw_hash, fname, email, role_map[rcode], is_head, now, now),
             )
@@ -152,6 +198,13 @@ def seed_database(db: DatabaseManager) -> None:
                     (u["id"], uname.upper(), "Mạng máy tính", "Công nghệ thông tin"),
                 )
 
+        head = conn.execute("SELECT id FROM users WHERE username='truongkhoa01'").fetchone()
+        if head:
+            conn.execute(
+                "INSERT OR IGNORE INTO head_faculty_scopes (user_id, faculty) VALUES (?, ?)",
+                (head["id"], "Công nghệ thông tin"),
+            )
+
         # 3. 30 sinh viên sv001..sv030
         for i in range(1, 31):
             uname = f"sv{i:03d}"
@@ -160,8 +213,9 @@ def seed_database(db: DatabaseManager) -> None:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO users
-                    (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+                    (username, password_hash, full_name, email, role_id, is_head_of_dept, is_active,
+                     must_change_password, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, 1, 1, ?, ?)
                 """,
                 (uname, pw_hash, f"Sinh viên DAU {i:03d}", f"{uname}@dau.edu.vn", role_map[ROLE_SINH_VIEN], now, now),
             )
@@ -171,20 +225,26 @@ def seed_database(db: DatabaseManager) -> None:
                 (u["id"], scode, cls, "Công nghệ thông tin"),
             )
 
-        # 4. 2 học phần
+        gv01_id = conn.execute("SELECT id FROM users WHERE username = 'gv01'").fetchone()["id"]
+        gv02_id = conn.execute("SELECT id FROM users WHERE username = 'gv02'").fetchone()["id"]
+
+        # 4. 2 học phần gắn theo giảng viên
         subjects = [
-            ("LTM", "Lập trình mạng", 3, "Socket TCP/UDP, đa luồng, giao thức tầng ứng dụng"),
-            ("CSDL", "Hệ quản trị Cơ sở dữ liệu", 3, "SQL, Transaction, WAL, lập chỉ mục"),
+            ("LTM", "Lập trình mạng", 3, "Socket TCP/UDP, đa luồng, giao thức tầng ứng dụng", gv01_id, "Mạng máy tính", "Công nghệ thông tin"),
+            ("CSDL", "Hệ quản trị Cơ sở dữ liệu", 3, "SQL, Transaction, WAL, lập chỉ mục", gv02_id, "Hệ thống thông tin", "Công nghệ thông tin"),
         ]
-        for code, name, credits, desc in subjects:
+        for code, name, credits, desc, lid, dept, fac in subjects:
             conn.execute(
-                "INSERT OR IGNORE INTO subjects (code, name, credits, description, created_at) VALUES (?, ?, ?, ?, ?)",
-                (code, name, credits, desc, now),
+                "INSERT OR IGNORE INTO subjects (code, name, credits, description, lecturer_id, department, faculty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (code, name, credits, desc, lid, dept, fac, now),
+            )
+            conn.execute(
+                "UPDATE subjects SET lecturer_id = COALESCE(lecturer_id, ?), department = CASE WHEN department='' THEN ? ELSE department END, faculty = CASE WHEN faculty='' THEN ? ELSE faculty END WHERE code = ?",
+                (lid, dept, fac, code),
             )
 
         subj_ltm = conn.execute("SELECT id FROM subjects WHERE code = 'LTM'").fetchone()["id"]
         subj_csdl = conn.execute("SELECT id FROM subjects WHERE code = 'CSDL'").fetchone()["id"]
-        gv01_id = conn.execute("SELECT id FROM users WHERE username = 'gv01'").fetchone()["id"]
         kt01_id = conn.execute("SELECT id FROM users WHERE username = 'khaothi01'").fetchone()["id"]
         gt01_id = conn.execute("SELECT id FROM users WHERE username = 'gt01'").fetchone()["id"]
 
@@ -290,18 +350,36 @@ def seed_database(db: DatabaseManager) -> None:
                 code_ids.append(ec_id)
                 for disp, qid in enumerate(fisher_yates_shuffle(selected_ids), start=1):
                     opts = conn.execute(
-                        "SELECT id, is_correct FROM question_options WHERE question_id = ? ORDER BY option_order",
+                        "SELECT id, is_correct, content FROM question_options WHERE question_id = ? ORDER BY option_order",
                         (qid,),
                     ).fetchall()
+                    question_row = conn.execute(
+                        "SELECT content, topic FROM question_bank WHERE id=?",
+                        (qid,),
+                    ).fetchone()
                     correct_opt = next(o["id"] for o in opts if o["is_correct"] == 1)
                     shuffled_opts = [o["id"] for o in fisher_yates_shuffle(list(opts))]
+                    options_by_id = {int(o["id"]): o for o in opts}
+                    options_snapshot = [
+                        {
+                            "option_id": int(option_id),
+                            "content": str(options_by_id[int(option_id)]["content"]),
+                        }
+                        for option_id in shuffled_opts
+                    ]
                     conn.execute(
                         """
                         INSERT INTO exam_code_questions
-                            (exam_code_id, question_id, display_order, option_order_json, correct_option_id, points)
-                        VALUES (?, ?, ?, ?, ?, 0.5)
+                            (exam_code_id, question_id, display_order, option_order_json, correct_option_id, points,
+                             question_content, question_topic, options_snapshot)
+                        VALUES (?, ?, ?, ?, ?, 0.5, ?, ?, ?)
                         """,
-                        (ec_id, qid, disp, json.dumps(shuffled_opts), correct_opt),
+                        (
+                            ec_id, qid, disp, json.dumps(shuffled_opts), correct_opt,
+                            question_row["content"] if question_row else "",
+                            question_row["topic"] if question_row else "",
+                            json.dumps(options_snapshot, ensure_ascii=False),
+                        ),
                     )
 
             cur_pl = conn.execute(
@@ -320,7 +398,7 @@ def seed_database(db: DatabaseManager) -> None:
             cur_ss = conn.execute(
                 """
                 INSERT INTO exam_sessions (plan_id, room_id, session_name, proctor_id, status, config_locked, results_published, created_at)
-                VALUES (?, ?, 'Ca 1 - Phòng PM-301 (Demo sẵn sàng)', ?, 'PENDING', 1, 1, ?)
+                VALUES (?, ?, 'Ca 1 - Phòng PM-301 (Demo sẵn sàng)', ?, 'PENDING', 1, 0, ?)
                 """,
                 (plan_id, room_id, gt01_id, now),
             )

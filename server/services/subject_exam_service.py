@@ -13,10 +13,20 @@ from typing import Any
 import docx
 import openpyxl
 
-from common.constants import DEFAULT_EXAM_QUESTIONS, DIFFICULTY_RATIOS, EXPORTS_DIR, ROLE_TRUONG_KHOA
+from common.constants import (
+    DEFAULT_EXAM_DURATION_MINUTES,
+    DEFAULT_EXAM_QUESTIONS,
+    DIFFICULTY_RATIOS,
+    EXPORTS_DIR,
+    ROLE_DAO_TAO,
+    ROLE_GIANG_VIEN,
+    ROLE_KHOA,
+    ROLE_TRUONG_KHOA,
+)
 from common.protocol import ERR, ProtocolError
 from common.utils import normalize_difficulty, normalize_question_text, now_iso
 from server.db_manager import DatabaseManager
+from server.services.bank_parser import parse_bank_file
 from server.services.user_service import UserService
 from server.session_middleware import SessionInfo
 
@@ -113,27 +123,31 @@ class SubjectExamService:
 
     def list_subjects(self, data: dict[str, Any]) -> dict[str, Any]:
         kw = str(data.get("keyword", "")).strip()
+        lecturer_id = data.get("lecturer_id")
+        where = ["1=1"]
+        params: list[Any] = []
         if kw:
             like = f"%{kw}%"
-            rows = self.db.query_all(
-                """
-                SELECT s.*,
-                    (SELECT COUNT(*) FROM question_bank q WHERE q.subject_id = s.id) AS question_count
-                FROM subjects s
-                WHERE s.code LIKE ? OR s.name LIKE ?
-                ORDER BY s.id ASC
-                """,
-                (like, like),
-            )
-        else:
-            rows = self.db.query_all(
-                """
-                SELECT s.*,
-                    (SELECT COUNT(*) FROM question_bank q WHERE q.subject_id = s.id) AS question_count
-                FROM subjects s
-                ORDER BY s.id ASC
-                """
-            )
+            where.append("(s.code LIKE ? OR s.name LIKE ?)")
+            params.extend([like, like])
+        if lecturer_id:
+            where.append("s.lecturer_id = ?")
+            params.append(int(lecturer_id))
+        rows = self.db.query_all(
+            f"""
+            SELECT s.*,
+                   u.full_name AS lecturer_name,
+                   l.lecturer_code AS lecturer_code,
+                   (SELECT COUNT(*) FROM question_bank q WHERE q.subject_id = s.id) AS question_count,
+                   (SELECT COUNT(*) FROM exams e WHERE e.subject_id = s.id) AS exam_count
+            FROM subjects s
+            LEFT JOIN users u ON u.id = s.lecturer_id
+            LEFT JOIN lecturers l ON l.user_id = s.lecturer_id
+            WHERE {' AND '.join(where)}
+            ORDER BY s.id ASC
+            """,
+            tuple(params),
+        )
         return {"items": rows}
 
     def create_subject(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
@@ -141,13 +155,17 @@ class SubjectExamService:
         name = str(data.get("name", "")).strip()
         credits = int(data.get("credits", 3))
         desc = str(data.get("description", "")).strip()
+        lecturer_id = int(data["lecturer_id"]) if data.get("lecturer_id") else None
+        department = str(data.get("department", "")).strip()
+        faculty = str(data.get("faculty", "")).strip()
         if not code or not name or credits <= 0:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu mã/tên học phần hoặc số tín chỉ không hợp lệ")
         if self.db.query_one("SELECT id FROM subjects WHERE code = ?", (code,)):
             raise ProtocolError(ERR.INVALID_PARAM, f"Mã học phần '{code}' đã tồn tại")
         sid = self.db.execute(
-            "INSERT INTO subjects (code, name, credits, description, created_at) VALUES (?, ?, ?, ?, ?)",
-            (code, name, credits, desc, now_iso()),
+            """INSERT INTO subjects (code, name, credits, description, lecturer_id, department, faculty, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (code, name, credits, desc, lecturer_id, department, faculty, now_iso()),
         )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SUBJECT_CREATE", "subject", str(sid), f"{code} - {name}")
         return {"id": sid, "code": code, "name": name}
@@ -161,14 +179,17 @@ class SubjectExamService:
         name = str(data.get("name", subj["name"])).strip()
         credits = int(data.get("credits", subj["credits"]))
         desc = str(data.get("description", subj["description"])).strip()
+        lecturer_id = int(data["lecturer_id"]) if data.get("lecturer_id") else (None if "lecturer_id" in data else subj["lecturer_id"])
+        department = str(data.get("department", subj["department"] or "")).strip()
+        faculty = str(data.get("faculty", subj["faculty"] or "")).strip()
         if not code or not name or credits <= 0:
             raise ProtocolError(ERR.INVALID_PARAM, "Thông tin học phần không hợp lệ")
         dup = self.db.query_one("SELECT id FROM subjects WHERE code = ? AND id != ?", (code, sid))
         if dup:
             raise ProtocolError(ERR.INVALID_PARAM, f"Mã học phần '{code}' đã được dùng")
         self.db.execute(
-            "UPDATE subjects SET code=?, name=?, credits=?, description=? WHERE id=?",
-            (code, name, credits, desc, sid),
+            "UPDATE subjects SET code=?, name=?, credits=?, description=?, lecturer_id=?, department=?, faculty=? WHERE id=?",
+            (code, name, credits, desc, lecturer_id, department, faculty, sid),
         )
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SUBJECT_UPDATE", "subject", str(sid), f"{code} - {name}")
         return {"updated": True, "subject_id": sid}
@@ -190,7 +211,37 @@ class SubjectExamService:
 
     # -------------------- NGÂN HÀNG CÂU HỎI (SUB-03) --------------------
 
-    def list_questions(self, data: dict[str, Any]) -> dict[str, Any]:
+    def _ensure_subject_access(self, actor: SessionInfo, subject_id: int) -> None:
+        subject = self.db.query_one("SELECT lecturer_id FROM subjects WHERE id=?", (subject_id,))
+        if not subject:
+            raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
+        if actor.role != ROLE_GIANG_VIEN or subject["lecturer_id"] != actor.user_id:
+            raise ProtocolError(ERR.FORBIDDEN, "Bạn không được phân công học phần này")
+
+    def _ensure_question_access(self, actor: SessionInfo, question_id: int) -> dict[str, Any]:
+        question = self.db.query_one(
+            """SELECT q.*, s.lecturer_id FROM question_bank q
+               JOIN subjects s ON s.id=q.subject_id WHERE q.id=?""",
+            (question_id,),
+        )
+        if not question:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy câu hỏi")
+        if actor.role != ROLE_GIANG_VIEN or question["lecturer_id"] != actor.user_id:
+            raise ProtocolError(ERR.FORBIDDEN, "Bạn không có quyền truy cập câu hỏi này")
+        return question
+
+    def _ensure_question_unlocked(self, question_id: int) -> None:
+        used = self.db.query_one(
+            """SELECT 1 FROM exam_code_questions WHERE question_id=?
+               UNION ALL SELECT 1 FROM exam_questions WHERE question_id=?
+               UNION ALL SELECT 1 FROM exam_generation_batch_questions WHERE question_id=?
+               UNION ALL SELECT 1 FROM exam_paper_questions WHERE question_id=? LIMIT 1""",
+            (question_id, question_id, question_id, question_id),
+        )
+        if used:
+            raise ProtocolError(ERR.INVALID_STATE, "Câu hỏi đã được đưa vào đề thi và đã khóa")
+
+    def list_questions(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
         subject_id = data.get("subject_id")
         difficulty = str(data.get("difficulty", "")).strip()
         keyword = str(data.get("keyword", "")).strip()
@@ -200,8 +251,14 @@ class SubjectExamService:
 
         where = ["1=1"]
         params: list[Any] = []
-        if subject_id:
-            where.append("q.subject_id = ?")
+        if actor.role == ROLE_GIANG_VIEN and subject_id:
+            where.append("q.subject_id = ? AND s.lecturer_id=?")
+            params.extend([int(subject_id), actor.user_id])
+        elif actor.role == ROLE_GIANG_VIEN:
+            where.append("s.lecturer_id=?")
+            params.append(actor.user_id)
+        elif subject_id:
+            where.append("q.subject_id=?")
             params.append(int(subject_id))
         if difficulty:
             where.append("q.difficulty = ?")
@@ -212,7 +269,7 @@ class SubjectExamService:
             params.extend([like, like])
 
         where_sql = " AND ".join(where)
-        total_row = self.db.query_one(f"SELECT COUNT(*) AS cnt FROM question_bank q WHERE {where_sql}", tuple(params))
+        total_row = self.db.query_one(f"SELECT COUNT(*) AS cnt FROM question_bank q JOIN subjects s ON s.id=q.subject_id WHERE {where_sql}", tuple(params))
         total = total_row["cnt"] if total_row else 0
 
         rows = self.db.query_all(
@@ -242,8 +299,7 @@ class SubjectExamService:
 
     def create_question(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         subject_id = int(data.get("subject_id", 0))
-        if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
-            raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
+        self._ensure_subject_access(actor, subject_id)
         topic = str(data.get("topic", "Chung")).strip() or "Chung"
         try:
             diff = normalize_difficulty(data.get("difficulty", "tb"))
@@ -288,9 +344,8 @@ class SubjectExamService:
 
     def update_question(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         qid = int(data.get("question_id", 0))
-        q = self.db.query_one("SELECT * FROM question_bank WHERE id = ?", (qid,))
-        if not q:
-            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy câu hỏi")
+        q = self._ensure_question_access(actor, qid)
+        self._ensure_question_unlocked(qid)
         topic = str(data.get("topic", q["topic"])).strip() or "Chung"
         try:
             diff = normalize_difficulty(data.get("difficulty", q["difficulty"]))
@@ -322,9 +377,8 @@ class SubjectExamService:
 
     def delete_question(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         qid = int(data.get("question_id", 0))
-        used = self.db.query_one("SELECT exam_id FROM exam_questions WHERE question_id = ? LIMIT 1", (qid,))
-        if used:
-            raise ProtocolError(ERR.INVALID_STATE, "Câu hỏi đã nằm trong đề thi, không thể xóa")
+        self._ensure_question_access(actor, qid)
+        self._ensure_question_unlocked(qid)
         deleted = self.db.execute("DELETE FROM question_bank WHERE id = ?", (qid,))
         if not deleted:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy câu hỏi")
@@ -337,15 +391,39 @@ class SubjectExamService:
         subject_id: int,
         actor_id: int,
         duplicate_mode: str = "skip",
+        forced_difficulty: str | None = None,
     ) -> dict[str, Any]:
         """Nhập ngân hàng câu hỏi từ .xlsx / .csv / .docx gửi qua socket trong 1 transaction."""
         if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
             raise ProtocolError(ERR.INVALID_PARAM, f"Học phần ID={subject_id} không tồn tại")
+        assigned = self.db.query_one("SELECT lecturer_id FROM subjects WHERE id=?", (subject_id,))
+        if not assigned or assigned["lecturer_id"] != actor_id:
+            raise ProtocolError(ERR.FORBIDDEN, "Bạn không được phân công học phần này")
 
         ext = file_path.suffix.lower()
         parsed_rows: list[tuple[str, dict[str, str]]] = []
-
-        if ext == ".csv":
+        if forced_difficulty in ("de", "tb", "kho"):
+            parsed = parse_bank_file(file_path, forced_difficulty=forced_difficulty)
+            for idx, q in enumerate(parsed.get("questions", []), start=1):
+                parsed_rows.append((
+                    f"Dòng {idx + 1}",
+                    {
+                        "content": q["content"],
+                        "A": q["options"][0]["content"],
+                        "B": q["options"][1]["content"],
+                        "C": q["options"][2]["content"],
+                        "D": q["options"][3]["content"],
+                        "ans": q["correct"],
+                        "diff": q["difficulty"],
+                        "topic": "Chung",
+                    },
+                ))
+            for err in parsed.get("errors", []):
+                parsed_rows.append((
+                    f"Dòng {err.get('row', 0)}",
+                    {"content": "", "_parse_error": err.get("message", "Lỗi dòng")},
+                ))
+        elif ext == ".csv":
             with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
                 reader = csv.reader(f)
                 for idx, cols in enumerate(reader, start=1):
@@ -392,11 +470,15 @@ class SubjectExamService:
         imported = 0
         overwritten = 0
         skipped_dup = 0
+        imported_question_ids: list[int] = []
         errors: list[dict[str, str]] = []
         now = now_iso()
 
         with self.db.transaction() as conn:
             for loc, q in parsed_rows:
+                if q.get("_parse_error"):
+                    errors.append({"location": loc, "reason": q["_parse_error"]})
+                    continue
                 content = q.get("content", "").strip()
                 opts = [q.get("A", "").strip(), q.get("B", "").strip(), q.get("C", "").strip(), q.get("D", "").strip()]
                 if not content:
@@ -407,7 +489,7 @@ class SubjectExamService:
                     continue
                 try:
                     correct_order = _parse_answer_letter(q.get("ans", ""))
-                    diff = normalize_difficulty(q.get("diff", "tb"))
+                    diff = normalize_difficulty(forced_difficulty or q.get("diff", "tb"))
                 except ValueError as exc:
                     errors.append({"location": loc, "reason": str(exc)})
                     continue
@@ -416,7 +498,9 @@ class SubjectExamService:
                 norm = normalize_question_text(content)
                 dup_id = existing_map.get(norm)
                 if dup_id:
+                    imported_question_ids.append(dup_id)
                     if duplicate_mode == "overwrite":
+                        self._ensure_question_unlocked(int(dup_id))
                         conn.execute(
                             "UPDATE question_bank SET topic=?, difficulty=?, content=?, updated_at=? WHERE id=?",
                             (topic, diff, content, now, dup_id),
@@ -440,6 +524,7 @@ class SubjectExamService:
                 )
                 qid = cur.lastrowid
                 existing_map[norm] = qid
+                imported_question_ids.append(qid)
                 for idx, opt_text in enumerate(opts, start=1):
                     conn.execute(
                         "INSERT INTO question_options (question_id, option_order, content, is_correct) VALUES (?, ?, ?, ?)",
@@ -475,6 +560,7 @@ class SubjectExamService:
             "error_count": len(errors),
             "errors": [f"{e['location']}: {e['reason']}" for e in errors[:100]],
             "error_csv_file": error_csv_name,
+            "question_ids": imported_question_ids,
         }
 
     @staticmethod
@@ -543,166 +629,261 @@ class SubjectExamService:
             (eid,),
         )
         exam["questions"] = questions
+        exam["codes"] = self.db.query_all(
+            "SELECT id, code, created_at FROM exam_codes WHERE exam_id = ? ORDER BY code ASC",
+            (eid,),
+        )
         return exam
 
-    def create_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        """Tạo đề ngẫu nhiên phân tầng 50% Dễ - 30% TB - 20% Khó bằng Fisher–Yates."""
+    def generate_subject_exams(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        """Khoa tạo đề thi (mặc định 30 câu, xáo trộn thành 4 mã đề) lưu vào ngân hàng đề của môn học."""
+        if actor.role != ROLE_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Khoa được tạo đề vào ngân hàng đề môn học")
         subject_id = int(data.get("subject_id", 0))
-        title = str(data.get("title", "")).strip()
-        total_q = int(data.get("total_questions", DEFAULT_EXAM_QUESTIONS))
-        duration = int(data.get("duration_minutes", 60))
+        subj = self.db.query_one("SELECT * FROM subjects WHERE id = ?", (subject_id,))
+        if not subj:
+            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy học phần")
 
-        if not title or total_q <= 0 or duration <= 0:
-            raise ProtocolError(ERR.INVALID_PARAM, "Thiếu tiêu đề, số câu hoặc thời lượng thi")
-        if not self.db.query_one("SELECT id FROM subjects WHERE id = ?", (subject_id,)):
-            raise ProtocolError(ERR.INVALID_PARAM, "Học phần không tồn tại")
+        title = str(data.get("title", "")).strip() or f"Đề thi {subj['name']} ({now_iso()[:10]})"
+        question_count = int(data.get("question_count", DEFAULT_EXAM_QUESTIONS))
+        code_count = int(data.get("code_count", 4))
+        duration_minutes = int(data.get("duration_minutes", DEFAULT_EXAM_DURATION_MINUTES))
+        requested_qids = [int(q) for q in (data.get("question_ids") or []) if int(q) > 0]
 
-        quota = calc_quota(total_q)
-        labels = {"de": "Dễ", "tb": "Trung bình", "kho": "Khó"}
-        selected_ids: list[int] = []
+        if question_count <= 0 or not 1 <= code_count <= 10 or duration_minutes <= 0:
+            raise ProtocolError(ERR.INVALID_PARAM, "Thông số số câu / số mã đề / thời lượng không hợp lệ")
 
-        for diff in ("de", "tb", "kho"):
-            need = quota[diff]
+        if requested_qids:
+            placeholders = ",".join("?" for _ in requested_qids)
             pool = self.db.query_all(
-                "SELECT id FROM question_bank WHERE subject_id = ? AND difficulty = ?",
-                (subject_id, diff),
+                f"SELECT id, difficulty FROM question_bank WHERE subject_id = ? AND id IN ({placeholders})",
+                (subject_id, *requested_qids),
             )
-            if len(pool) < need:
-                raise ProtocolError(
-                    ERR.INVALID_STATE,
-                    f"Nhóm {labels[diff]} chỉ có {len(pool)} câu, cần {need} câu",
-                )
-            shuffled = fisher_yates_shuffle([r["id"] for r in pool])
-            selected_ids.extend(shuffled[:need])
+            if len(pool) < question_count and len(pool) > 0:
+                question_count = len(pool)
+        else:
+            pool = self.db.query_all(
+                "SELECT id, difficulty FROM question_bank WHERE subject_id = ?",
+                (subject_id,),
+            )
 
-        selected_ids = fisher_yates_shuffle(selected_ids)
-        base_pt = round(10.0 / total_q, 6)
+        if len(pool) < question_count:
+            raise ProtocolError(
+                ERR.INVALID_STATE,
+                f"Ngân hàng câu hỏi môn {subj['code']} mới có {len(pool)} câu, chưa đủ {question_count} câu",
+            )
+
+        by_diff: dict[str, list[int]] = {"de": [], "tb": [], "kho": []}
+        for row in pool:
+            by_diff.setdefault(row["difficulty"], []).append(row["id"])
+        for k in by_diff:
+            by_diff[k] = fisher_yates_shuffle(by_diff[k])
+
+        quota = calc_quota(question_count)
+        chosen: list[int] = []
+        chosen_set: set[int] = set()
+        for diff in ("de", "tb", "kho"):
+            take = by_diff[diff][: quota[diff]]
+            chosen.extend(take)
+            chosen_set.update(take)
+
+        if len(chosen) < question_count:
+            remaining = fisher_yates_shuffle([r["id"] for r in pool if r["id"] not in chosen_set])
+            need = question_count - len(chosen)
+            chosen.extend(remaining[:need])
+
+        chosen_rows = self.db.query_all(
+            f"SELECT id, difficulty FROM question_bank WHERE id IN ({','.join('?' for _ in chosen)})",
+            tuple(chosen),
+        )
+        diff_counts = {"de": 0, "tb": 0, "kho": 0}
+        for cr in chosen_rows:
+            diff_counts[cr["difficulty"]] = diff_counts.get(cr["difficulty"], 0) + 1
+
+        chosen = fisher_yates_shuffle(chosen)
+        points_each = round(10.0 / len(chosen), 4)
         now = now_iso()
 
         with self.db.transaction() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO exams (subject_id, title, total_questions, duration_minutes,
-                                   easy_count, medium_count, hard_count, status, version_no,
-                                   created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', 1, ?, ?, ?)
+                INSERT INTO exams
+                    (subject_id, title, total_questions, duration_minutes,
+                     easy_count, medium_count, hard_count, status, version_no,
+                     created_by, review_note, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'DRAFT', 1, ?, '', ?, ?)
                 """,
-                (subject_id, title, total_q, duration, quota["de"], quota["tb"], quota["kho"], actor.user_id, now, now),
+                (
+                    subject_id,
+                    title,
+                    len(chosen),
+                    duration_minutes,
+                    diff_counts["de"],
+                    diff_counts["tb"],
+                    diff_counts["kho"],
+                    actor.user_id,
+                    now,
+                    now,
+                ),
             )
             exam_id = cur.lastrowid
-            running_sum = 0.0
-            for pos, qid in enumerate(selected_ids, start=1):
-                pts = round(10.0 - running_sum, 6) if pos == total_q else base_pt
-                running_sum += pts
+
+            for pos, qid in enumerate(chosen, start=1):
                 conn.execute(
                     "INSERT INTO exam_questions (exam_id, question_id, position, points) VALUES (?, ?, ?, ?)",
-                    (exam_id, qid, pos, pts),
+                    (exam_id, qid, pos, points_each),
                 )
-            snapshot = json.dumps(
-                {"title": title, "duration_minutes": duration, "quota": quota, "question_ids": selected_ids},
-                ensure_ascii=False,
-            )
+
+            codes: list[str] = []
+            for idx in range(code_count):
+                code_str = f"{101 + idx}"
+                cur_code = conn.execute(
+                    "INSERT INTO exam_codes (exam_id, code, created_by, created_at) VALUES (?, ?, ?, ?)",
+                    (exam_id, code_str, actor.user_id, now),
+                )
+                ec_id = cur_code.lastrowid
+                codes.append(code_str)
+                for disp, qid in enumerate(fisher_yates_shuffle(chosen), start=1):
+                    opts = conn.execute(
+                        "SELECT id, is_correct, content FROM question_options WHERE question_id = ? ORDER BY option_order",
+                        (qid,),
+                    ).fetchall()
+                    content_row = conn.execute(
+                        "SELECT content, topic FROM question_bank WHERE id=?",
+                        (qid,),
+                    ).fetchone()
+                    correct_opt = next(o["id"] for o in opts if o["is_correct"] == 1)
+                    shuffled_opts = [o["id"] for o in fisher_yates_shuffle(list(opts))]
+                    options_by_id = {int(o["id"]): o for o in opts}
+                    options_snapshot = [
+                        {
+                            "option_id": int(option_id),
+                            "content": str(options_by_id[int(option_id)]["content"]),
+                        }
+                        for option_id in shuffled_opts
+                    ]
+                    conn.execute(
+                        """
+                        INSERT INTO exam_code_questions
+                            (exam_code_id, question_id, display_order, option_order_json, correct_option_id, points,
+                             question_content, question_topic, options_snapshot)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ec_id, qid, disp, json.dumps(shuffled_opts), correct_opt, points_each,
+                            content_row["content"] if content_row else "",
+                            content_row["topic"] if content_row else "",
+                            json.dumps(options_snapshot, ensure_ascii=False),
+                        ),
+                    )
+
             conn.execute(
                 "INSERT INTO exam_versions (exam_id, version_no, snapshot_json, changed_by, change_note, created_at) VALUES (?, 1, ?, ?, ?, ?)",
-                (exam_id, snapshot, actor.user_id, "Tạo đề mới", now),
+                (
+                    exam_id,
+                    json.dumps({"question_ids": chosen, "codes": codes}, ensure_ascii=False),
+                    actor.user_id,
+                    f"Khoa tạo đề ({len(chosen)} câu, {len(codes)} mã đề)",
+                    now,
+                ),
             )
 
         self.user_service.write_audit(
-            actor.user_id, actor.username, ip_addr, "EXAM_CREATE", "exam", str(exam_id),
-            f"{title} ({total_q} câu: {quota['de']}/{quota['tb']}/{quota['kho']})",
+            actor.user_id, actor.username, ip_addr, "GENERATE_SUBJECT_EXAMS", "exam", str(exam_id),
+            f"{subj['code']}: {len(chosen)} câu, mã đề {codes}",
         )
         return {
-            "id": exam_id,
+            "exam_id": exam_id,
+            "subject_id": subject_id,
             "title": title,
-            "total_questions": total_q,
-            "quota": quota,
+            "total_questions": len(chosen),
+            "codes": codes,
             "status": "DRAFT",
-            "version_no": 1,
         }
 
-    def update_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+    def submit_exam_to_pdt(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        """Khoa gửi đề trong ngân hàng đề lên Phòng Đào tạo xét duyệt."""
+        if actor.role != ROLE_KHOA:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Khoa được gửi đề lên Phòng Đào tạo duyệt")
         eid = int(data.get("exam_id", 0))
         exam = self.db.query_one("SELECT * FROM exams WHERE id = ?", (eid,))
         if not exam:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy đề thi")
         if exam["status"] not in ("DRAFT", "REVISION_REQUIRED"):
-            raise ProtocolError(ERR.EXAM_LOCKED, f"Đề đang ở trạng thái '{exam['status']}', không thể chỉnh sửa")
-
-        title = str(data.get("title", exam["title"])).strip()
-        duration = int(data.get("duration_minutes", exam["duration_minutes"]))
-        change_note = str(data.get("change_note", "Cập nhật thông tin đề")).strip()
-        if not title or duration <= 0:
-            raise ProtocolError(ERR.INVALID_PARAM, "Tiêu đề hoặc thời lượng không hợp lệ")
-
-        new_ver = exam["version_no"] + 1
+            raise ProtocolError(ERR.INVALID_STATE, f"Đề đang ở trạng thái '{exam['status']}', không thể gửi duyệt")
         now = now_iso()
-        q_rows = self.db.query_all(
-            "SELECT question_id FROM exam_questions WHERE exam_id = ? ORDER BY position",
-            (eid,),
-        )
-        snapshot = json.dumps(
-            {"title": title, "duration_minutes": duration, "question_ids": [r["question_id"] for r in q_rows]},
-            ensure_ascii=False,
-        )
         with self.db.transaction() as conn:
             conn.execute(
-                "UPDATE exams SET title=?, duration_minutes=?, version_no=?, updated_at=? WHERE id=?",
-                (title, duration, new_ver, now, eid),
+                "UPDATE exams SET status = 'PENDING_REVIEW', review_note = '', updated_at = ? WHERE id = ?",
+                (now, eid),
             )
-            conn.execute(
-                "INSERT INTO exam_versions (exam_id, version_no, snapshot_json, changed_by, change_note, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (eid, new_ver, snapshot, actor.user_id, change_note, now),
+        pdt_users = self.db.query_all(
+            "SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE r.code = ? AND u.is_active = 1",
+            (ROLE_DAO_TAO,),
+        )
+        for u in pdt_users:
+            self.user_service.create_notification(
+                u["id"], "SUBMIT_EXAM_TO_PDT", "Đề thi mới chờ duyệt",
+                f"Khoa đã gửi đề '{exam['title']}' chờ Phòng Đào tạo xét duyệt.",
+                "exam", str(eid),
             )
-
-        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "EXAM_UPDATE", "exam", str(eid), f"v{new_ver}: {change_note}")
-        return {"exam_id": eid, "version_no": new_ver, "title": title, "duration_minutes": duration}
-
-    def submit_review(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        eid = int(data.get("exam_id", 0))
-        exam = self.db.query_one("SELECT * FROM exams WHERE id = ?", (eid,))
-        if not exam:
-            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy đề thi")
-        if exam["status"] not in ("DRAFT", "REVISION_REQUIRED"):
-            raise ProtocolError(ERR.INVALID_STATE, f"Không thể gửi duyệt từ trạng thái '{exam['status']}'")
-        self.db.execute("UPDATE exams SET status='PENDING_REVIEW', updated_at=? WHERE id=?", (now_iso(), eid))
-        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "EXAM_SUBMIT_REVIEW", "exam", str(eid), "")
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "SUBMIT_EXAM_TO_PDT", "exam", str(eid), exam["title"])
         return {"exam_id": eid, "status": "PENDING_REVIEW"}
 
-    def approve_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        if actor.role != ROLE_TRUONG_KHOA:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa mới được phê duyệt đề")
+    def approve_subject_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        """Phòng Đào tạo duyệt đề thi Khoa đã khởi tạo."""
+        if actor.role != ROLE_DAO_TAO:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Phòng Đào tạo được duyệt đề thi của Khoa")
         eid = int(data.get("exam_id", 0))
         exam = self.db.query_one("SELECT * FROM exams WHERE id = ?", (eid,))
         if not exam:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy đề thi")
         if exam["status"] != "PENDING_REVIEW":
-            raise ProtocolError(ERR.INVALID_STATE, "Chỉ phê duyệt đề đang chờ phản biện")
-        note = str(data.get("note", "Đã duyệt")).strip()
+            raise ProtocolError(ERR.INVALID_STATE, "Đề không ở trạng thái chờ duyệt")
+        note = str(data.get("note", "Phòng Đào tạo đã duyệt")).strip()
+        now = now_iso()
         self.db.execute(
-            "UPDATE exams SET status='APPROVED', approved_by=?, review_note=?, updated_at=? WHERE id=?",
-            (actor.user_id, note, now_iso(), eid),
+            "UPDATE exams SET status = 'APPROVED', approved_by = ?, review_note = ?, updated_at = ? WHERE id = ?",
+            (actor.user_id, note, now, eid),
         )
-        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "EXAM_APPROVE", "exam", str(eid), note)
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "APPROVE_SUBJECT_EXAM", "exam", str(eid), note)
         return {"exam_id": eid, "status": "APPROVED"}
 
-    def reject_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        if actor.role != ROLE_TRUONG_KHOA:
-            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Trưởng Khoa mới được từ chối đề")
+    def return_subject_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        """Phòng Đào tạo trả đề lại cho Khoa chỉnh sửa."""
+        if actor.role != ROLE_DAO_TAO:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Phòng Đào tạo được trả đề lại cho Khoa")
         eid = int(data.get("exam_id", 0))
-        note = str(data.get("note", "")).strip()
-        if not note:
-            raise ProtocolError(ERR.INVALID_PARAM, "Vui lòng nhập lý do yêu cầu sửa đề")
+        reason = str(data.get("reason", "")).strip()
+        if not reason:
+            raise ProtocolError(ERR.INVALID_PARAM, "Vui lòng nhập lý do trả đề")
         exam = self.db.query_one("SELECT * FROM exams WHERE id = ?", (eid,))
         if not exam:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy đề thi")
         if exam["status"] != "PENDING_REVIEW":
-            raise ProtocolError(ERR.INVALID_STATE, "Chỉ từ chối đề đang chờ phản biện")
+            raise ProtocolError(ERR.INVALID_STATE, "Đề không ở trạng thái chờ duyệt")
+        now = now_iso()
         self.db.execute(
-            "UPDATE exams SET status='REVISION_REQUIRED', review_note=?, updated_at=? WHERE id=?",
-            (note, now_iso(), eid),
+            "UPDATE exams SET status = 'REVISION_REQUIRED', review_note = ?, updated_at = ? WHERE id = ?",
+            (reason, now, eid),
         )
-        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "EXAM_REJECT", "exam", str(eid), note)
+        self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "RETURN_SUBJECT_EXAM", "exam", str(eid), reason)
         return {"exam_id": eid, "status": "REVISION_REQUIRED"}
+
+    def create_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        raise ProtocolError(ERR.FORBIDDEN, "Tạo đề phải bắt đầu từ yêu cầu thi đã được Phòng Đào tạo duyệt")
+
+    def update_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        raise ProtocolError(ERR.FORBIDDEN, "Không hỗ trợ sửa đề ngoài quy trình yêu cầu thi")
+
+    def submit_review(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        raise ProtocolError(ERR.FORBIDDEN, "Gửi duyệt đề phải thực hiện qua quy trình yêu cầu thi")
+
+    def approve_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        raise ProtocolError(ERR.FORBIDDEN, "Duyệt đề phải thực hiện qua quy trình yêu cầu thi")
+
+    def reject_exam(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
+        raise ProtocolError(ERR.FORBIDDEN, "Trả đề phải thực hiện qua quy trình yêu cầu thi")
 
     def list_exam_versions(self, data: dict[str, Any]) -> dict[str, Any]:
         eid = int(data.get("exam_id", 0))

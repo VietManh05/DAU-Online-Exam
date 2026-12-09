@@ -268,6 +268,7 @@ class SocketServer:
                     kick_conn_fn=self.kick_connection,
                     notify_user_fn=self.send_push_to_user,
                     server_port=self.port,
+                    server_snapshot_fn=self.get_snapshot,
                 )
 
                 try:

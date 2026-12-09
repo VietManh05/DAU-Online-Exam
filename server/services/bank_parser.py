@@ -15,7 +15,24 @@ from docx import Document
 EXPECTED_COLUMNS = ["STT", "Nội dung", "A", "B", "C", "D", "Đáp án đúng", "Mức độ"]
 
 
-def parse_bank_file(path: Path | str) -> dict[str, Any]:
+def _normalize_header(name: str) -> str:
+    stripped = name.strip()
+    aliases = {
+        "câu hỏi": "Nội dung",
+        "cau hoi": "Nội dung",
+        "content": "Nội dung",
+        "question": "Nội dung",
+        "đáp án": "Đáp án đúng",
+        "dap an": "Đáp án đúng",
+        "answer": "Đáp án đúng",
+        "mức độ": "Mức độ",
+        "muc do": "Mức độ",
+        "difficulty": "Mức độ",
+    }
+    return aliases.get(stripped.casefold(), stripped)
+
+
+def parse_bank_file(path: Path | str, forced_difficulty: str | None = None) -> dict[str, Any]:
     path = Path(path)
     suffix = path.suffix.lower()
     try:
@@ -34,6 +51,17 @@ def parse_bank_file(path: Path | str) -> dict[str, Any]:
     errors: list[dict[str, Any]] = []
     seen: set[str] = set()
     stats = Counter()
+    difficulty_map = {
+        "dễ": "de",
+        "de": "de",
+        "vừa": "tb",
+        "vua": "tb",
+        "tb": "tb",
+        "trung bình": "tb",
+        "trung binh": "tb",
+        "khó": "kho",
+        "kho": "kho",
+    }
 
     for row_no, row in rows:
         if row_no == 1:
@@ -41,20 +69,22 @@ def parse_bank_file(path: Path | str) -> dict[str, Any]:
         values = [str(row.get(col, "")).strip() for col in EXPECTED_COLUMNS]
         if not any(values):
             continue
-        missing = [EXPECTED_COLUMNS[i] for i, value in enumerate(values) if i != 0 and not value]
+        required_indices = [1, 2, 3, 4, 5, 6] if forced_difficulty in ("de", "tb", "kho") else [1, 2, 3, 4, 5, 6, 7]
+        missing = [EXPECTED_COLUMNS[i] for i in required_indices if not values[i]]
         if missing:
             errors.append({"row": row_no, "message": "Thiếu dữ liệu: " + ", ".join(missing)})
             continue
 
         answer = values[6].strip().upper()
-        difficulty = values[7].strip()
-        difficulty_map = {"dễ": "de", "tb": "tb", "trung bình": "tb", "khó": "kho"}
-        diff = difficulty_map.get(difficulty.lower())
+        if forced_difficulty in ("de", "tb", "kho"):
+            diff = forced_difficulty
+        else:
+            diff = difficulty_map.get(values[7].strip().lower())
         if answer not in ("A", "B", "C", "D"):
             errors.append({"row": row_no, "message": "Đáp án đúng phải là A, B, C hoặc D"})
             continue
         if diff is None:
-            errors.append({"row": row_no, "message": "Mức độ phải là Dễ, TB hoặc Khó"})
+            errors.append({"row": row_no, "message": "Mức độ phải là Dễ, Vừa/TB hoặc Khó"})
             continue
 
         normalized = " ".join(values[1].lower().split())
@@ -82,7 +112,10 @@ def parse_bank_file(path: Path | str) -> dict[str, Any]:
 def _read_xlsx(path: Path) -> list[tuple[int, dict[str, str]]]:
     wb = load_workbook(path, read_only=True, data_only=True)
     ws = wb.active
-    headers = [str(v).strip() if v is not None else "" for v in next(ws.iter_rows(min_row=1, max_row=1, values_only=True))]
+    headers = [
+        _normalize_header(str(v)) if v is not None else ""
+        for v in next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
+    ]
     result: list[tuple[int, dict[str, str]]] = []
     for row_no, values in enumerate(ws.iter_rows(min_row=1, values_only=True), start=1):
         if row_no == 1:
@@ -97,7 +130,7 @@ def _read_csv(path: Path) -> list[tuple[int, dict[str, str]]]:
     with path.open("r", encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames:
-            reader.fieldnames = [name.strip() for name in reader.fieldnames]
+            reader.fieldnames = [_normalize_header(name) for name in reader.fieldnames]
         return [(idx, dict(row)) for idx, row in enumerate(reader, start=2)]
 
 
@@ -109,7 +142,7 @@ def _read_docx(path: Path) -> list[tuple[int, dict[str, str]]] | list:
 
     if doc.tables:
         table = doc.tables[0]
-        headers = [cell.text.strip() for cell in table.rows[0].cells]
+        headers = [_normalize_header(cell.text) for cell in table.rows[0].cells]
         for idx, table_row in enumerate(table.rows[1:], start=2):
             values = [cell.text.strip() for cell in table_row.cells]
             result.append((idx, dict(zip(headers, values))))

@@ -33,8 +33,10 @@ def _load_exam_config() -> dict:
     for key in ("so_cau", "so_de", "duration_minutes", "late_entry_minutes"):
         if not isinstance(config.get(key), int) or config[key] <= 0:
             raise RuntimeError(f"config.json: {key} phải là số nguyên dương")
-    if not 4 <= config["so_de"] <= 6:
-        raise RuntimeError("config.json: so_de phải từ 4 đến 6")
+    if config["allowed_exam_counts"] != [2, 4, 6] or config["so_de"] not in config["allowed_exam_counts"]:
+        raise RuntimeError("config.json: allowed_exam_counts phải là [2, 4, 6] và chứa so_de")
+    if config["allowed_questions_per_exam"] != [25, 45, 50] or config["so_cau"] not in config["allowed_questions_per_exam"]:
+        raise RuntimeError("config.json: allowed_questions_per_exam phải là [25, 45, 50] và chứa so_cau")
     if not isinstance(config.get("max_overlap"), (int, float)) or not 0 <= config["max_overlap"] <= 1:
         raise RuntimeError("config.json: max_overlap phải nằm trong khoảng 0..1")
     return config
@@ -81,6 +83,8 @@ DIFFICULTY_RATIOS = {
     key: value / 100 for key, value in EXAM_CONFIG["ratios"].items()
 }
 PAPER_DIFFICULTY_RATIOS = tuple(EXAM_CONFIG["ratios"][k] for k in ("de", "tb", "kho"))
+ALLOWED_EXAM_COUNTS = tuple(EXAM_CONFIG["allowed_exam_counts"])
+ALLOWED_QUESTIONS_PER_EXAM = tuple(EXAM_CONFIG["allowed_questions_per_exam"])
 ANSWER_RETRY_SEC = 3.0
 SYNC_INTERVAL_SEC = 30
 SUBMIT_GRACE_SEC = 5

@@ -14,8 +14,8 @@ OUTPUT = ROOT / "data" / "samples"
 HEADER = ["STT", "Nội dung", "A", "B", "C", "D", "Đáp án đúng", "Mức độ"]
 
 
-def generate() -> None:
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+def generate(output_dir: Path = OUTPUT) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
     rows: list[list] = []
     question_no = 1
     for label, diff, count in (("Dễ", "de", 500), ("TB", "tb", 300), ("Khó", "kho", 200)):
@@ -37,9 +37,9 @@ def generate() -> None:
     ws.append(HEADER)
     for row in rows:
         ws.append(row)
-    wb.save(OUTPUT / "ngan_hang_1000.xlsx")
+    wb.save(output_dir / "ngan_hang_1000.xlsx")
 
-    with (OUTPUT / "ngan_hang_1000.csv").open("w", encoding="utf-8-sig", newline="") as f:
+    with (output_dir / "ngan_hang_1000.csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(HEADER)
         writer.writerows(rows)
@@ -53,9 +53,9 @@ def generate() -> None:
         cells = table.add_row().cells
         for idx, value in enumerate(row):
             cells[idx].text = str(value)
-    doc.save(OUTPUT / "ngan_hang_1000.docx")
+    doc.save(output_dir / "ngan_hang_1000.docx")
 
-    print(f"Đã tạo 1000 câu tại {OUTPUT}")
+    print(f"Đã tạo 1000 câu tại {output_dir}")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import math
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import openpyxl
 
-from common.constants import ARCHIVES_DIR, EXPORTS_DIR, ROLE_SINH_VIEN
+from common.constants import ARCHIVES_DIR, EXPORTS_DIR, ROLE_KHAO_THI, ROLE_SINH_VIEN
 from common.protocol import ERR, ProtocolError
 from common.utils import now_iso, sha256_file
 from server.db_manager import DatabaseManager
@@ -39,12 +40,27 @@ def grade_submission_in_tx(
 
     code_qs = conn.execute(
         """
-        SELECT question_id, correct_option_id, points
+        SELECT question_id, correct_option_id, points, options_snapshot
         FROM exam_code_questions
         WHERE exam_code_id = ?
         """,
         (sub["exam_code_id"],),
     ).fetchall()
+
+    for q in code_qs:
+        try:
+            snapshot_ids = {
+                int(option["option_id"])
+                for option in json.loads(q["options_snapshot"] or "[]")
+            }
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Mã đề hỏng bản chụp phương án cho câu {q['question_id']}"
+            ) from exc
+        if snapshot_ids and int(q["correct_option_id"]) not in snapshot_ids:
+            raise ValueError(
+                f"Đáp án đúng câu {q['question_id']} không khớp bản chụp phương án"
+            )
 
     ans_rows = conn.execute(
         "SELECT question_id, selected_option_id FROM submission_answers WHERE submission_id = ?",
@@ -84,6 +100,8 @@ class GradingArchiveService:
 
     def get_result(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
         """Xem điểm và chi tiết bài làm. Sinh viên chỉ xem được bài của chính mình khi đã công bố."""
+        if actor.role not in (ROLE_SINH_VIEN, ROLE_KHAO_THI):
+            raise ProtocolError(ERR.FORBIDDEN, "Không có quyền xem kết quả thi")
         session_id = data.get("exam_session_id")
         student_id = data.get("student_id")
 
@@ -197,6 +215,17 @@ class GradingArchiveService:
             actor.user_id, actor.username, ip_addr, "PUBLISH_RESULTS", "session", str(session_id),
             f"publish={bool(publish)}",
         )
+        candidates = self.db.query_all(
+            "SELECT student_id FROM exam_registrations WHERE exam_session_id=?",
+            (session_id,),
+        )
+        action = "RESULTS_PUBLISHED" if publish else "RESULTS_UNPUBLISHED"
+        title = "Kết quả thi đã được công bố" if publish else "Kết quả thi đã được ẩn"
+        message = "Bạn có thể mở mục Kết quả để xem điểm thi." if publish else "Kết quả ca thi hiện không còn được công bố."
+        self.user_service.notify_users(
+            [row["student_id"] for row in candidates], action, title, message,
+            "exam_session", str(session_id),
+        )
         return {"exam_session_id": session_id, "published": bool(publish)}
 
     def approve_results(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
@@ -219,8 +248,10 @@ class GradingArchiveService:
         )
         return {"exam_session_id": session_id, "approved": True}
 
-    def stats_score(self, data: dict[str, Any]) -> dict[str, Any]:
+    def stats_score(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
         """Thống kê điểm ca thi: dự thi, vắng, TB, cao/thấp nhất, phổ điểm."""
+        if actor.role != ROLE_KHAO_THI:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Phòng Khảo thí được xem thống kê điểm")
         session_id = int(data.get("exam_session_id", 0))
         sess = self.db.query_one("SELECT id, session_name FROM exam_sessions WHERE id = ?", (session_id,))
         if not sess:
@@ -272,34 +303,46 @@ class GradingArchiveService:
         }
 
     def create_review_request(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
-        result_id = int(data.get("result_id", 0))
-        reason = str(data.get("reason", "")).strip()
+        if actor.role != ROLE_SINH_VIEN:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ sinh viên được tạo yêu cầu phúc khảo")
+        try:
+            result_id = int(data.get("result_id", 0))
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError(ERR.INVALID_PARAM, "result_id không hợp lệ") from exc
+        reason_raw = data.get("reason")
+        reason = str(reason_raw).strip() if isinstance(reason_raw, str) else ""
         if result_id <= 0 or not reason:
             raise ProtocolError(ERR.INVALID_PARAM, "Thiếu result_id hoặc lý do phúc khảo")
 
-        res = self.db.query_one("SELECT * FROM results WHERE id = ?", (result_id,))
-        if not res:
-            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy kết quả thi")
-        if res["student_id"] != actor.user_id:
-            raise ProtocolError(ERR.FORBIDDEN, "Không thể gửi phúc khảo cho kết quả của người khác")
-        if not res["published"]:
-            raise ProtocolError(ERR.INVALID_STATE, "Kết quả chưa được công bố")
+        with self.db.transaction() as conn:
+            res = conn.execute("SELECT * FROM results WHERE id = ?", (result_id,)).fetchone()
+            if not res:
+                raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy kết quả thi")
+            if res["student_id"] != actor.user_id:
+                raise ProtocolError(ERR.FORBIDDEN, "Không thể gửi phúc khảo cho kết quả của người khác")
+            if not res["published"]:
+                raise ProtocolError(ERR.INVALID_STATE, "Kết quả chưa được công bố")
 
-        pending = self.db.query_one(
-            "SELECT id FROM review_requests WHERE result_id = ? AND status = 'PENDING'",
-            (result_id,),
-        )
-        if pending:
-            raise ProtocolError(ERR.INVALID_STATE, "Bạn đã có yêu cầu phúc khảo đang chờ xử lý")
+            pending = conn.execute(
+                "SELECT id FROM review_requests WHERE result_id = ? AND status = 'PENDING'",
+                (result_id,),
+            ).fetchone()
+            if pending:
+                raise ProtocolError(ERR.INVALID_STATE, "Bạn đã có yêu cầu phúc khảo đang chờ xử lý")
 
-        rid = self.db.execute(
-            """
-            INSERT INTO review_requests (result_id, student_id, reason, status, created_at)
-            VALUES (?, ?, ?, 'PENDING', ?)
-            """,
-            (result_id, actor.user_id, reason, now_iso()),
-        )
+            cur = conn.execute(
+                """
+                INSERT INTO review_requests (result_id, student_id, reason, status, created_at)
+                VALUES (?, ?, ?, 'PENDING', ?)
+                """,
+                (result_id, actor.user_id, reason, now_iso()),
+            )
+            rid = cur.lastrowid
         self.user_service.write_audit(actor.user_id, actor.username, ip_addr, "REVIEW_REQUEST", "result", str(result_id), reason)
+        self.user_service.notify_role(
+            ROLE_KHAO_THI, "REVIEW_REQUEST", "Có yêu cầu phúc khảo mới",
+            f"Kết quả #{result_id}: {reason}", "review_request", str(rid),
+        )
         return {"id": rid, "result_id": result_id, "status": "PENDING"}
 
     def list_reviews(self, actor: SessionInfo, data: dict[str, Any]) -> dict[str, Any]:
@@ -331,38 +374,54 @@ class GradingArchiveService:
 
     def process_review(self, actor: SessionInfo, data: dict[str, Any], ip_addr: str) -> dict[str, Any]:
         """Xử lý yêu cầu phúc khảo và ghi review_history nếu có điều chỉnh điểm."""
-        req_id = int(data.get("review_request_id", 0))
-        decision = str(data.get("decision", "")).strip().upper()  # APPROVED | REJECTED
-        note = str(data.get("resolution_note", "")).strip()
+        if actor.role != ROLE_KHAO_THI:
+            raise ProtocolError(ERR.FORBIDDEN, "Chỉ Phòng Khảo thí được xử lý phúc khảo")
+        try:
+            req_id = int(data.get("review_request_id", 0))
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError(ERR.INVALID_PARAM, "review_request_id không hợp lệ") from exc
+        if req_id <= 0:
+            raise ProtocolError(ERR.INVALID_PARAM, "review_request_id không hợp lệ")
+        decision = str(data.get("decision") or "").strip().upper()  # APPROVED | REJECTED
+        note_raw = data.get("resolution_note")
+        note = str(note_raw).strip() if isinstance(note_raw, str) else ""
         new_score_raw = data.get("new_score")
 
         if decision not in ("APPROVED", "REJECTED"):
             raise ProtocolError(ERR.INVALID_PARAM, "Quyết định phải là APPROVED hoặc REJECTED")
 
-        rr = self.db.query_one("SELECT * FROM review_requests WHERE id = ?", (req_id,))
-        if not rr:
-            raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu phúc khảo")
-        if rr["status"] != "PENDING":
-            raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu phúc khảo đã được xử lý")
-
-        res = self.db.query_one("SELECT * FROM results WHERE id = ?", (rr["result_id"],))
-        old_score = float(res["score"])
         now = now_iso()
 
         with self.db.transaction() as conn:
-            conn.execute(
+            rr = conn.execute("SELECT * FROM review_requests WHERE id = ?", (req_id,)).fetchone()
+            if not rr:
+                raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy yêu cầu phúc khảo")
+            if rr["status"] != "PENDING":
+                raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu phúc khảo đã được xử lý")
+
+            res = conn.execute("SELECT * FROM results WHERE id = ?", (rr["result_id"],)).fetchone()
+            if not res:
+                raise ProtocolError(ERR.INVALID_STATE, "Kết quả của yêu cầu phúc khảo không còn tồn tại")
+            old_score = float(res["score"])
+            update = conn.execute(
                 """
                 UPDATE review_requests
                 SET status = ?, processed_by = ?, resolution_note = ?, processed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'PENDING'
                 """,
                 (decision, actor.user_id, note, now, req_id),
             )
+            if update.rowcount != 1:
+                raise ProtocolError(ERR.INVALID_STATE, "Yêu cầu phúc khảo vừa được xử lý")
             final_new_score = old_score
             if decision == "APPROVED" and new_score_raw is not None:
-                final_new_score = round(float(new_score_raw), 2)
-                if final_new_score < 0 or final_new_score > 10:
+                try:
+                    requested_score = float(new_score_raw)
+                except (TypeError, ValueError) as exc:
+                    raise ProtocolError(ERR.INVALID_PARAM, "Điểm mới phải là số từ 0 đến 10") from exc
+                if not math.isfinite(requested_score) or requested_score < 0 or requested_score > 10:
                     raise ProtocolError(ERR.INVALID_PARAM, "Điểm mới phải từ 0 đến 10")
+                final_new_score = round(requested_score, 2)
                 conn.execute("UPDATE results SET score = ? WHERE id = ?", (final_new_score, res["id"]))
                 conn.execute(
                     """
@@ -375,6 +434,11 @@ class GradingArchiveService:
         self.user_service.write_audit(
             actor.user_id, actor.username, ip_addr, "REVIEW_PROCESS", "review_request", str(req_id),
             f"{decision} ({old_score} -> {final_new_score}): {note}",
+        )
+        self.user_service.create_notification(
+            rr["student_id"], "REVIEW_PROCESSED", "Yêu cầu phúc khảo đã được xử lý",
+            f"Kết quả: {decision}. Điểm: {old_score:g} → {final_new_score:g}. {note}".strip(),
+            "review_request", str(req_id),
         )
         return {
             "review_request_id": req_id,
@@ -580,6 +644,8 @@ class GradingArchiveService:
         )
         if not sess:
             raise ProtocolError(ERR.INVALID_PARAM, "Không tìm thấy ca thi")
+        if sess["status"] != "CLOSED":
+            raise ProtocolError(ERR.INVALID_STATE, "Chỉ được lưu trữ ca thi đã đóng")
 
         submissions = self.db.query_all(
             "SELECT * FROM submissions WHERE exam_session_id = ? ORDER BY id ASC",

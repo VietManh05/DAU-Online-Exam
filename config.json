@@ -1,8 +1,10 @@
 {
   "host": "0.0.0.0",
   "port": 5000,
-  "so_cau": 30,
-  "so_de": 5,
+  "so_cau": 50,
+  "so_de": 4,
+  "allowed_exam_counts": [2, 4, 6],
+  "allowed_questions_per_exam": [25, 45, 50],
   "duration_minutes": 45,
   "ratios": {
     "de": 50,
